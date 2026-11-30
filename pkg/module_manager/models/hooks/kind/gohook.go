@@ -285,6 +285,7 @@ func newHookConfigFromGoConfig(input *gohook.HookConfig) (config.HookConfig, err
 		monitor.Metadata.MetricLabels = map[string]string{}
 		monitor.ApiVersion = kubeCfg.ApiVersion
 		monitor.Kind = kubeCfg.Kind
+		monitor.KeepManagedFields = kubeCfg.KeepManagedFields
 		monitor.WithNameSelector(kubeCfg.NameSelector)
 		monitor.WithFieldSelector(kubeCfg.FieldSelector)
 		monitor.WithNamespaceSelector(kubeCfg.NamespaceSelector)
