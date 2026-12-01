@@ -230,6 +230,21 @@ func normalizeHookPath(modulePath, hookPath string) (string, error) {
 	return relPath, nil
 }
 
+// batchHookName returns <module>:<metadata name>:<key>. The module is needed because hook names are
+// global outside HooksStorage: the queue compacts tasks and metric groups expire by bare hook name.
+// The binary path is left out (every module ships hooks/go-hooks) unless an earlier binary of the
+// module already took the name: then the path tells the two apart instead of dropping one.
+func batchHookName(module, binPath, name, key string, seen map[string]struct{}) string {
+	hookName := fmt.Sprintf("%s:%s:%s", module, name, key)
+	if _, ok := seen[hookName]; ok {
+		hookName = fmt.Sprintf("%s:%s:%s:%s", module, binPath, name, key)
+	}
+
+	seen[hookName] = struct{}{}
+
+	return hookName
+}
+
 // WithDependencies inject module dependencies
 func (bm *BasicModule) WithDependencies(dep *hooks.HookExecutionDependencyContainer) {
 	bm.dc = dep
@@ -513,15 +528,17 @@ func (bm *BasicModule) searchModuleBatchHooks() (*searchModuleBatchHooksResult, 
 	sort.Strings(hooksRelativePaths)
 	bm.logger.Debug("sorted paths", slog.Any(pkg.LogKeyPaths, hooksRelativePaths))
 
+	seen := make(map[string]struct{})
+
 	for _, hookPath := range hooksRelativePaths {
-		hookName, err := normalizeHookPath(filepath.Dir(bm.Path), hookPath)
+		binPath, err := normalizeHookPath(filepath.Dir(bm.Path), hookPath)
 		if err != nil {
 			return nil, fmt.Errorf("could not get hook name: %w", err)
 		}
 
 		sdkcfgs, err := kind.GetBatchHookConfig(bm.safeName(), hookPath)
 		if err != nil {
-			return nil, fmt.Errorf("getting sdk config for '%s': %w", hookName, err)
+			return nil, fmt.Errorf("module '%s': getting sdk config for '%s': %w", bm.GetName(), binPath, err)
 		}
 
 		if sdkcfgs.Readiness != nil {
@@ -532,13 +549,17 @@ func (bm *BasicModule) searchModuleBatchHooks() (*searchModuleBatchHooksResult, 
 			result.HasReadiness = true
 
 			// add readiness hook
-			nestedHookName := fmt.Sprintf("%s-readiness", hookName)
-			shHook := kind.NewBatchHook(nestedHookName, hookPath, bm.safeName(), kind.BatchHookReadyKey, bm.keepTemporaryHookFiles, app.LogProxyHookJSON, bm.logger.Named("batch-hook"))
+			shHook := kind.NewBatchHook(bm.GetName()+":readiness", hookPath, bm.safeName(), kind.BatchHookReadyKey, bm.keepTemporaryHookFiles, app.LogProxyHookJSON, bm.logger.Named("batch-hook"))
 			result.Hooks = append(result.Hooks, shHook)
 		}
 
 		for key, cfg := range sdkcfgs.Hooks {
-			nestedHookName := fmt.Sprintf("%s:%s:%s", hookName, cfg.Metadata.Name, key)
+			// readiness is in Hooks too (GetConfigForModule looks it up by key) and is registered above
+			if key == kind.BatchHookReadyKey {
+				continue
+			}
+
+			nestedHookName := batchHookName(bm.GetName(), binPath, cfg.Metadata.Name, key, seen)
 			shHook := kind.NewBatchHook(nestedHookName, hookPath, bm.safeName(), key, bm.keepTemporaryHookFiles, app.LogProxyHookJSON, bm.logger.Named("batch-hook"))
 
 			result.Hooks = append(result.Hooks, shHook)
