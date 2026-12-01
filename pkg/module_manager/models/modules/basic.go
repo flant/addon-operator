@@ -230,6 +230,20 @@ func normalizeHookPath(modulePath, hookPath string) (string, error) {
 	return relPath, nil
 }
 
+// batchHookName returns <module>:<metadata name>:<key>. The module is needed because hook names are
+// global outside HooksStorage: the queue compacts tasks and metric groups expire by bare hook name.
+// The binary path is left out (every module ships hooks/go-hooks) unless an earlier binary of the
+// module already took the name: then the path tells the two apart instead of dropping one.
+func batchHookName(module, binPath, name, key string, seen map[string]struct{}) string {
+	hookName := fmt.Sprintf("%s:%s:%s", module, name, key)
+	if _, ok := seen[hookName]; ok {
+		hookName = fmt.Sprintf("%s:%s:%s:%s", module, binPath, name, key)
+	}
+	seen[hookName] = struct{}{}
+
+	return hookName
+}
+
 // WithDependencies inject module dependencies
 func (bm *BasicModule) WithDependencies(dep *hooks.HookExecutionDependencyContainer) {
 	bm.dc = dep
@@ -513,15 +527,17 @@ func (bm *BasicModule) searchModuleBatchHooks() (*searchModuleBatchHooksResult, 
 	sort.Strings(hooksRelativePaths)
 	bm.logger.Debug("sorted paths", slog.Any(pkg.LogKeyPaths, hooksRelativePaths))
 
-	// Hook names leave out the binary path: every module ships its hooks as hooks/go-hooks, so the path
-	// says nothing, and the module name is shown by the task description. Names must stay unique within
-	// the module: HooksStorage.AddHook silently replaces a hook with the same name.
-	seen := make(map[string]string) // hook name -> binary path
+	seen := make(map[string]struct{})
 
 	for _, hookPath := range hooksRelativePaths {
+		binPath, err := normalizeHookPath(filepath.Dir(bm.Path), hookPath)
+		if err != nil {
+			return nil, fmt.Errorf("could not get hook name: %w", err)
+		}
+
 		sdkcfgs, err := kind.GetBatchHookConfig(bm.safeName(), hookPath)
 		if err != nil {
-			return nil, fmt.Errorf("module '%s': getting sdk config: %w", bm.GetName(), err)
+			return nil, fmt.Errorf("module '%s': getting sdk config for '%s': %w", bm.GetName(), binPath, err)
 		}
 
 		if sdkcfgs.Readiness != nil {
@@ -532,7 +548,7 @@ func (bm *BasicModule) searchModuleBatchHooks() (*searchModuleBatchHooksResult, 
 			result.HasReadiness = true
 
 			// add readiness hook
-			shHook := kind.NewBatchHook("readiness", hookPath, bm.safeName(), kind.BatchHookReadyKey, bm.keepTemporaryHookFiles, app.LogProxyHookJSON, bm.logger.Named("batch-hook"))
+			shHook := kind.NewBatchHook(bm.GetName()+":readiness", hookPath, bm.safeName(), kind.BatchHookReadyKey, bm.keepTemporaryHookFiles, app.LogProxyHookJSON, bm.logger.Named("batch-hook"))
 			result.Hooks = append(result.Hooks, shHook)
 		}
 
@@ -542,12 +558,7 @@ func (bm *BasicModule) searchModuleBatchHooks() (*searchModuleBatchHooksResult, 
 				continue
 			}
 
-			nestedHookName := fmt.Sprintf("%s:%s", cfg.Metadata.Name, key)
-			if prev, ok := seen[nestedHookName]; ok {
-				return nil, fmt.Errorf("duplicate batch hook name '%s' in %s and %s", nestedHookName, prev, hookPath)
-			}
-			seen[nestedHookName] = hookPath
-
+			nestedHookName := batchHookName(bm.GetName(), binPath, cfg.Metadata.Name, key, seen)
 			shHook := kind.NewBatchHook(nestedHookName, hookPath, bm.safeName(), key, bm.keepTemporaryHookFiles, app.LogProxyHookJSON, bm.logger.Named("batch-hook"))
 
 			result.Hooks = append(result.Hooks, shHook)

@@ -340,8 +340,8 @@ echo '`+config+`'
 `), 0o755))
 }
 
-// Batch hook names leave out the binary path: every module ships its hooks as hooks/go-hooks, the module
-// is shown by the task description instead. Readiness is registered once, not again as a regular hook.
+// Batch hook names carry the module and leave out the binary path (every module ships hooks/go-hooks).
+// Readiness is registered once, not again as a regular hook.
 func TestBatchHookNames(t *testing.T) {
 	modulePath := t.TempDir()
 	writeBatchHook(t, filepath.Join(modulePath, "hooks", "go-hooks"), `{"version":"v1",
@@ -359,12 +359,13 @@ func TestBatchHookNames(t *testing.T) {
 	for _, h := range res.Hooks {
 		names = append(names, h.GetName())
 	}
-	assert.ElementsMatch(t, []string{"readiness", "go/hooks/postgres_credentials_hash:0"}, names)
+	assert.ElementsMatch(t, []string{"managed-postgres:readiness", "managed-postgres:go/hooks/postgres_credentials_hash:0"}, names)
+	assert.True(t, res.HasReadiness)
 }
 
-// Two binaries reporting the same hook get the same name, and HooksStorage.AddHook would silently
-// drop the first one, so the search must fail instead.
-func TestBatchHookDuplicateNameFails(t *testing.T) {
+// Two binaries reporting the same hook would get the same name, and HooksStorage.AddHook would silently
+// drop the first one, so the second one gets its binary path in the name.
+func TestBatchHookDuplicateNameGetsBinaryPath(t *testing.T) {
 	modulePath := t.TempDir()
 	cfg := `{"version":"v1","hooks":[{"configVersion":"v1","onStartup":1,"metadata":{"name":"go/hooks/ensure_crds"}}]}`
 	writeBatchHook(t, filepath.Join(modulePath, "hooks", "go-hooks"), cfg)
@@ -374,6 +375,15 @@ func TestBatchHookDuplicateNameFails(t *testing.T) {
 	require.NoError(t, err)
 	bm.WithLogger(log.NewNop())
 
-	_, err = bm.searchModuleBatchHooks()
-	require.ErrorContains(t, err, "duplicate batch hook name 'go/hooks/ensure_crds:0'")
+	res, err := bm.searchModuleBatchHooks()
+	require.NoError(t, err)
+
+	names := make([]string, 0, len(res.Hooks))
+	for _, h := range res.Hooks {
+		names = append(names, h.GetName())
+	}
+	assert.Equal(t, []string{
+		"managed-postgres:go/hooks/ensure_crds:0",
+		"managed-postgres:hooks/migrate/batch:go/hooks/ensure_crds:0",
+	}, names)
 }

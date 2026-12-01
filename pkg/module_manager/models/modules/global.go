@@ -618,13 +618,17 @@ func (gm *GlobalModule) searchGlobalBatchHooks(hooksDir string) ([]*kind.BatchHo
 	gm.logger.Debug("Hook paths",
 		slog.Any(pkg.LogKeyPath, hooksRelativePaths))
 
-	// same naming as module batch hooks, see BasicModule.searchModuleBatchHooks
-	seen := make(map[string]string) // hook name -> binary path
+	seen := make(map[string]struct{})
 
 	for _, hookPath := range hooksRelativePaths {
+		binPath, err := normalizeHookPath(hooksDir, hookPath)
+		if err != nil {
+			return nil, err
+		}
+
 		sdkcfgs, err := kind.GetBatchHookConfig(gm.GetName(), hookPath)
 		if err != nil {
-			return nil, fmt.Errorf("module '%s': getting sdk config: %w", gm.GetName(), err)
+			return nil, fmt.Errorf("module '%s': getting sdk config for '%s': %w", gm.GetName(), binPath, err)
 		}
 
 		if sdkcfgs.Readiness != nil {
@@ -635,7 +639,7 @@ func (gm *GlobalModule) searchGlobalBatchHooks(hooksDir string) ([]*kind.BatchHo
 			gm.hasReadiness = true
 
 			// add readiness hook
-			shHook := kind.NewBatchHook("readiness", hookPath, "global", kind.BatchHookReadyKey, gm.keepTemporaryHookFiles, true, gm.logger.Named("batch-hook"))
+			shHook := kind.NewBatchHook(gm.GetName()+":readiness", hookPath, "global", kind.BatchHookReadyKey, gm.keepTemporaryHookFiles, true, gm.logger.Named("batch-hook"))
 			hks = append(hks, shHook)
 		}
 
@@ -645,12 +649,7 @@ func (gm *GlobalModule) searchGlobalBatchHooks(hooksDir string) ([]*kind.BatchHo
 				continue
 			}
 
-			nestedHookName := fmt.Sprintf("%s:%s", cfg.Metadata.Name, key)
-			if prev, ok := seen[nestedHookName]; ok {
-				return nil, fmt.Errorf("duplicate batch hook name '%s' in %s and %s", nestedHookName, prev, hookPath)
-			}
-			seen[nestedHookName] = hookPath
-
+			nestedHookName := batchHookName(gm.GetName(), binPath, cfg.Metadata.Name, key, seen)
 			shHook := kind.NewBatchHook(nestedHookName, hookPath, "global", key, gm.keepTemporaryHookFiles, false, gm.logger.Named("batch-hook"))
 
 			hks = append(hks, shHook)
