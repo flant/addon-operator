@@ -330,3 +330,50 @@ func TestHasReadinessNotSetOnFailedRegistration(t *testing.T) {
 	// hasReadiness should be false (no hooks in empty module)
 	require.False(t, bm.hasReadiness, "hasReadiness should reflect actual hooks found")
 }
+
+func writeBatchHook(t *testing.T, path, config string) {
+	t.Helper()
+	require.NoError(t, os.MkdirAll(filepath.Dir(path), 0o755))
+	require.NoError(t, os.WriteFile(path, []byte(`#!/bin/sh
+[ "$2" = "list" ] && echo "Found 1 items" && exit 0
+echo '`+config+`'
+`), 0o755))
+}
+
+// Batch hook names leave out the binary path: every module ships its hooks as hooks/go-hooks, the module
+// is shown by the task description instead. Readiness is registered once, not again as a regular hook.
+func TestBatchHookNames(t *testing.T) {
+	modulePath := t.TempDir()
+	writeBatchHook(t, filepath.Join(modulePath, "hooks", "go-hooks"), `{"version":"v1",
+"hooks":[{"configVersion":"v1","onStartup":1,"metadata":{"name":"go/hooks/postgres_credentials_hash"}}],
+"readiness":{"configVersion":"v1","metadata":{"name":"readiness"}}}`)
+
+	bm, err := NewBasicModule("managed-postgres", modulePath, 1, utils.Values{}, nil, nil)
+	require.NoError(t, err)
+	bm.WithLogger(log.NewNop())
+
+	res, err := bm.searchModuleBatchHooks()
+	require.NoError(t, err)
+
+	names := make([]string, 0, len(res.Hooks))
+	for _, h := range res.Hooks {
+		names = append(names, h.GetName())
+	}
+	assert.ElementsMatch(t, []string{"readiness", "go/hooks/postgres_credentials_hash:0"}, names)
+}
+
+// Two binaries reporting the same hook get the same name, and HooksStorage.AddHook would silently
+// drop the first one, so the search must fail instead.
+func TestBatchHookDuplicateNameFails(t *testing.T) {
+	modulePath := t.TempDir()
+	cfg := `{"version":"v1","hooks":[{"configVersion":"v1","onStartup":1,"metadata":{"name":"go/hooks/ensure_crds"}}]}`
+	writeBatchHook(t, filepath.Join(modulePath, "hooks", "go-hooks"), cfg)
+	writeBatchHook(t, filepath.Join(modulePath, "hooks", "migrate", "batch"), cfg)
+
+	bm, err := NewBasicModule("managed-postgres", modulePath, 1, utils.Values{}, nil, nil)
+	require.NoError(t, err)
+	bm.WithLogger(log.NewNop())
+
+	_, err = bm.searchModuleBatchHooks()
+	require.ErrorContains(t, err, "duplicate batch hook name 'go/hooks/ensure_crds:0'")
+}

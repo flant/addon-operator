@@ -618,15 +618,13 @@ func (gm *GlobalModule) searchGlobalBatchHooks(hooksDir string) ([]*kind.BatchHo
 	gm.logger.Debug("Hook paths",
 		slog.Any(pkg.LogKeyPath, hooksRelativePaths))
 
-	for _, hookPath := range hooksRelativePaths {
-		hookName, err := normalizeHookPath(hooksDir, hookPath)
-		if err != nil {
-			return nil, err
-		}
+	// same naming as module batch hooks, see BasicModule.searchModuleBatchHooks
+	seen := make(map[string]string) // hook name -> binary path
 
+	for _, hookPath := range hooksRelativePaths {
 		sdkcfgs, err := kind.GetBatchHookConfig(gm.GetName(), hookPath)
 		if err != nil {
-			return nil, fmt.Errorf("getting sdk config for '%s': %w", hookName, err)
+			return nil, fmt.Errorf("module '%s': getting sdk config: %w", gm.GetName(), err)
 		}
 
 		if sdkcfgs.Readiness != nil {
@@ -637,13 +635,22 @@ func (gm *GlobalModule) searchGlobalBatchHooks(hooksDir string) ([]*kind.BatchHo
 			gm.hasReadiness = true
 
 			// add readiness hook
-			nestedHookName := fmt.Sprintf("%s-readiness", hookName)
-			shHook := kind.NewBatchHook(nestedHookName, hookPath, "global", kind.BatchHookReadyKey, gm.keepTemporaryHookFiles, true, gm.logger.Named("batch-hook"))
+			shHook := kind.NewBatchHook("readiness", hookPath, "global", kind.BatchHookReadyKey, gm.keepTemporaryHookFiles, true, gm.logger.Named("batch-hook"))
 			hks = append(hks, shHook)
 		}
 
 		for key, cfg := range sdkcfgs.Hooks {
-			nestedHookName := fmt.Sprintf("%s-%s-%s", hookName, cfg.Metadata.Name, key)
+			// readiness is in Hooks too (GetConfigForModule looks it up by key) and is registered above
+			if key == kind.BatchHookReadyKey {
+				continue
+			}
+
+			nestedHookName := fmt.Sprintf("%s:%s", cfg.Metadata.Name, key)
+			if prev, ok := seen[nestedHookName]; ok {
+				return nil, fmt.Errorf("duplicate batch hook name '%s' in %s and %s", nestedHookName, prev, hookPath)
+			}
+			seen[nestedHookName] = hookPath
+
 			shHook := kind.NewBatchHook(nestedHookName, hookPath, "global", key, gm.keepTemporaryHookFiles, false, gm.logger.Named("batch-hook"))
 
 			hks = append(hks, shHook)

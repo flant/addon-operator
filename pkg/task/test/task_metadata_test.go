@@ -37,7 +37,6 @@ func Test_TaskDescription(t *testing.T) {
 			"global hook",
 			HookMetadata{
 				BindingType:      BeforeAll,
-				ModuleName:       "module-name",
 				HookName:         "hook.sh",
 				EventDescription: "ReloadAllTasks",
 				DoModuleStartup:  true,
@@ -69,7 +68,7 @@ func Test_TaskDescription(t *testing.T) {
 				HookName:         "module/hook.sh",
 				EventDescription: "Kubernetes",
 			},
-			"kubernetes:module/hook.sh:Kubernetes",
+			"module:kubernetes:module/hook.sh:Kubernetes",
 		},
 	}
 

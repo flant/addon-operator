@@ -169,8 +169,8 @@ func (hm HookMetadata) GetDescription() string {
 		return fmt.Sprintf("%s%s%s:%s", hm.ModuleName, osh, bindingNames, hm.EventDescription)
 	}
 
-	// module hook
-	return fmt.Sprintf("%s:%s%s:%s", string(hm.BindingType), hm.HookName, bindingNames, hm.EventDescription)
+	// module hook: hook names repeat across modules (hooks/go-hooks, hooks/ensure_crds.sh), the module tells them apart
+	return fmt.Sprintf("%s:%s:%s%s:%s", hm.ModuleName, string(hm.BindingType), hm.HookName, bindingNames, hm.EventDescription)
 }
 
 func (hm HookMetadata) GetKubernetesBindingID() string { return hm.KubernetesBindingId }

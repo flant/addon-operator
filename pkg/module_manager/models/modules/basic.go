@@ -513,15 +513,15 @@ func (bm *BasicModule) searchModuleBatchHooks() (*searchModuleBatchHooksResult, 
 	sort.Strings(hooksRelativePaths)
 	bm.logger.Debug("sorted paths", slog.Any(pkg.LogKeyPaths, hooksRelativePaths))
 
-	for _, hookPath := range hooksRelativePaths {
-		hookName, err := normalizeHookPath(filepath.Dir(bm.Path), hookPath)
-		if err != nil {
-			return nil, fmt.Errorf("could not get hook name: %w", err)
-		}
+	// Hook names leave out the binary path: every module ships its hooks as hooks/go-hooks, so the path
+	// says nothing, and the module name is shown by the task description. Names must stay unique within
+	// the module: HooksStorage.AddHook silently replaces a hook with the same name.
+	seen := make(map[string]string) // hook name -> binary path
 
+	for _, hookPath := range hooksRelativePaths {
 		sdkcfgs, err := kind.GetBatchHookConfig(bm.safeName(), hookPath)
 		if err != nil {
-			return nil, fmt.Errorf("getting sdk config for '%s': %w", hookName, err)
+			return nil, fmt.Errorf("module '%s': getting sdk config: %w", bm.GetName(), err)
 		}
 
 		if sdkcfgs.Readiness != nil {
@@ -532,13 +532,22 @@ func (bm *BasicModule) searchModuleBatchHooks() (*searchModuleBatchHooksResult, 
 			result.HasReadiness = true
 
 			// add readiness hook
-			nestedHookName := fmt.Sprintf("%s-readiness", hookName)
-			shHook := kind.NewBatchHook(nestedHookName, hookPath, bm.safeName(), kind.BatchHookReadyKey, bm.keepTemporaryHookFiles, app.LogProxyHookJSON, bm.logger.Named("batch-hook"))
+			shHook := kind.NewBatchHook("readiness", hookPath, bm.safeName(), kind.BatchHookReadyKey, bm.keepTemporaryHookFiles, app.LogProxyHookJSON, bm.logger.Named("batch-hook"))
 			result.Hooks = append(result.Hooks, shHook)
 		}
 
 		for key, cfg := range sdkcfgs.Hooks {
-			nestedHookName := fmt.Sprintf("%s:%s:%s", hookName, cfg.Metadata.Name, key)
+			// readiness is in Hooks too (GetConfigForModule looks it up by key) and is registered above
+			if key == kind.BatchHookReadyKey {
+				continue
+			}
+
+			nestedHookName := fmt.Sprintf("%s:%s", cfg.Metadata.Name, key)
+			if prev, ok := seen[nestedHookName]; ok {
+				return nil, fmt.Errorf("duplicate batch hook name '%s' in %s and %s", nestedHookName, prev, hookPath)
+			}
+			seen[nestedHookName] = hookPath
+
 			shHook := kind.NewBatchHook(nestedHookName, hookPath, bm.safeName(), key, bm.keepTemporaryHookFiles, app.LogProxyHookJSON, bm.logger.Named("batch-hook"))
 
 			result.Hooks = append(result.Hooks, shHook)
