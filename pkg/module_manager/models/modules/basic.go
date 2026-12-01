@@ -239,6 +239,7 @@ func batchHookName(module, binPath, name, key string, seen map[string]struct{}) 
 	if _, ok := seen[hookName]; ok {
 		hookName = fmt.Sprintf("%s:%s:%s:%s", module, binPath, name, key)
 	}
+
 	seen[hookName] = struct{}{}
 
 	return hookName
