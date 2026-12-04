@@ -105,6 +105,7 @@ func (op *AddonOperator) defaultLeaderReadinessCheck(ctx context.Context, leader
 	if op.leaderReadinessClient == nil {
 		return probeLeader(ctx, leader, app.ListenPort, "http", http.DefaultClient)
 	}
+
 	return probeLeader(ctx, leader, app.ListenPort, "https", op.leaderReadinessClient)
 }
 
@@ -112,12 +113,16 @@ func (op *AddonOperator) defaultLeaderReadinessCheck(ctx context.Context, leader
 // Supplying a CA pool or a certificate name enables verified HTTPS. With neither, it uses HTTP.
 func NewLeaderReadinessCheck(port string, roots *x509.CertPool, serverName string) func(context.Context, string) error {
 	scheme := "http"
+
 	var config *tls.Config
+
 	if roots != nil || serverName != "" {
 		scheme = "https"
 		config = leaderTLSConfig(roots, serverName)
 	}
+
 	client := leaderProbeClient(config)
+
 	return func(ctx context.Context, leader string) error { return probeLeader(ctx, leader, port, scheme, client) }
 }
 
@@ -136,7 +141,9 @@ func probeLeader(ctx context.Context, leader, port, scheme string, client *http.
 	if strings.HasPrefix(leader, "[") && strings.HasSuffix(leader, "]") {
 		leader = leader[1 : len(leader)-1]
 	}
+
 	target := url.URL{Scheme: scheme, Host: net.JoinHostPort(leader, port), Path: "/readyz"}
+
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
 		return errors.New("HA mode is enabled but couldn't craft a request to the leader")
