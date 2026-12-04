@@ -2,10 +2,13 @@ package addon_operator
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
+	"net"
 	"net/http"
 	"net/url"
 	"strings"
@@ -89,7 +92,7 @@ func (op *AddonOperator) checkLeaderReadiness(ctx context.Context, w http.Respon
 
 			return
 		}
-	} else if err := defaultLeaderReadinessCheck(ctx, leader); err != nil {
+	} else if err := op.defaultLeaderReadinessCheck(ctx, leader); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -98,14 +101,55 @@ func (op *AddonOperator) checkLeaderReadiness(ctx context.Context, w http.Respon
 	_, _ = w.Write([]byte("HA mode is enabled and waiting for acquiring the lock.\n"))
 }
 
-func defaultLeaderReadinessCheck(ctx context.Context, leader string) error {
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet,
-		fmt.Sprintf("http://%s:%s/readyz", leader, app.ListenPort), nil)
+func (op *AddonOperator) defaultLeaderReadinessCheck(ctx context.Context, leader string) error {
+	if op.leaderReadinessClient == nil {
+		return probeLeader(ctx, leader, app.ListenPort, "http", http.DefaultClient)
+	}
+
+	return probeLeader(ctx, leader, app.ListenPort, "https", op.leaderReadinessClient)
+}
+
+// NewLeaderReadinessCheck returns a reusable GET /readyz probe for an elected leader.
+// Supplying a CA pool or a certificate name enables verified HTTPS. With neither, it uses HTTP.
+func NewLeaderReadinessCheck(port string, roots *x509.CertPool, serverName string) func(context.Context, string) error {
+	scheme := "http"
+
+	var config *tls.Config
+
+	if roots != nil || serverName != "" {
+		scheme = "https"
+		config = leaderTLSConfig(roots, serverName)
+	}
+
+	client := leaderProbeClient(config)
+
+	return func(ctx context.Context, leader string) error { return probeLeader(ctx, leader, port, scheme, client) }
+}
+
+func leaderTLSConfig(roots *x509.CertPool, serverName string) *tls.Config {
+	return &tls.Config{RootCAs: roots, ServerName: serverName, MinVersion: tls.VersionTLS12}
+}
+
+func leaderProbeClient(config *tls.Config) *http.Client {
+	return &http.Client{
+		Transport:     &http.Transport{TLSClientConfig: config},
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+}
+
+func probeLeader(ctx context.Context, leader, port, scheme string, client *http.Client) error {
+	if strings.HasPrefix(leader, "[") && strings.HasSuffix(leader, "]") {
+		leader = leader[1 : len(leader)-1]
+	}
+
+	target := url.URL{Scheme: scheme, Host: net.JoinHostPort(leader, port), Path: "/readyz"}
+
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
 		return errors.New("HA mode is enabled but couldn't craft a request to the leader")
 	}
 
-	resp, err := http.DefaultClient.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return errors.New("HA mode is enabled but couldn't send a request to the leader")
 	}
