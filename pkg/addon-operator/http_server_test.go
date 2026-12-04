@@ -9,6 +9,8 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"os/exec"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -131,6 +133,41 @@ func TestReadinessDefaultLeaderCheck(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLeaderReadinessHTTPRefusesRedirect(t *testing.T) {
+	var followed atomic.Bool
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/readyz" {
+			http.Redirect(w, r, "/other", http.StatusFound)
+			return
+		}
+		followed.Store(true)
+	}))
+	defer server.Close()
+	host, port, err := net.SplitHostPort(server.Listener.Addr().String())
+	require.NoError(t, err)
+	check := NewLeaderReadinessCheck(port, nil, "")
+	require.Error(t, check(t.Context(), host))
+	require.False(t, followed.Load())
+}
+
+func TestLeaderReadinessHTTPBypassesProxy(t *testing.T) {
+	// ProxyFromEnvironment caches its settings on first use in a process.
+	if os.Getenv("ADDON_TEST_LEADER_PROXY") == "1" {
+		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
+		defer cancel()
+		require.Error(t, NewLeaderReadinessCheck("4222", nil, "")(ctx, "leader.invalid"))
+		return
+	}
+	var proxied atomic.Bool
+	proxy := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { proxied.Store(true) }))
+	defer proxy.Close()
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestLeaderReadinessHTTPBypassesProxy$")
+	cmd.Env = append(os.Environ(), "ADDON_TEST_LEADER_PROXY=1", "HTTP_PROXY="+proxy.URL, "NO_PROXY=", "no_proxy=")
+	out, err := cmd.CombinedOutput()
+	require.NoError(t, err, "%s", out)
+	require.False(t, proxied.Load())
 }
 
 func TestLeaderReadinessTLS(t *testing.T) {

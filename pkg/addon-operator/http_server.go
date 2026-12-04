@@ -102,37 +102,41 @@ func (op *AddonOperator) checkLeaderReadiness(ctx context.Context, w http.Respon
 }
 
 func (op *AddonOperator) defaultLeaderReadinessCheck(ctx context.Context, leader string) error {
-	return probeLeader(ctx, leader, app.ListenPort, op.leaderReadinessClient)
+	if op.leaderReadinessClient == nil {
+		return probeLeader(ctx, leader, app.ListenPort, "http", http.DefaultClient)
+	}
+	return probeLeader(ctx, leader, app.ListenPort, "https", op.leaderReadinessClient)
 }
 
 // NewLeaderReadinessCheck returns a reusable GET /readyz probe for an elected leader.
 // Supplying a CA pool or a certificate name enables verified HTTPS. With neither, it uses HTTP.
 func NewLeaderReadinessCheck(port string, roots *x509.CertPool, serverName string) func(context.Context, string) error {
-	var client *http.Client
+	scheme := "http"
+	var config *tls.Config
 	if roots != nil || serverName != "" {
-		client = leaderTLSClient(roots, serverName)
+		scheme = "https"
+		config = leaderTLSConfig(roots, serverName)
 	}
-	return func(ctx context.Context, leader string) error { return probeLeader(ctx, leader, port, client) }
+	client := leaderProbeClient(config)
+	return func(ctx context.Context, leader string) error { return probeLeader(ctx, leader, port, scheme, client) }
 }
 
-func leaderTLSClient(roots *x509.CertPool, serverName string) *http.Client {
+func leaderTLSConfig(roots *x509.CertPool, serverName string) *tls.Config {
+	return &tls.Config{RootCAs: roots, ServerName: serverName, MinVersion: tls.VersionTLS12}
+}
+
+func leaderProbeClient(config *tls.Config) *http.Client {
 	return &http.Client{
-		Transport: &http.Transport{TLSClientConfig: &tls.Config{
-			RootCAs: roots, ServerName: serverName, MinVersion: tls.VersionTLS12,
-		}},
+		Transport:     &http.Transport{TLSClientConfig: config},
 		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
 	}
 }
 
-func probeLeader(ctx context.Context, leader, port string, client *http.Client) error {
+func probeLeader(ctx context.Context, leader, port, scheme string, client *http.Client) error {
 	if strings.HasPrefix(leader, "[") && strings.HasSuffix(leader, "]") {
 		leader = leader[1 : len(leader)-1]
 	}
-	target := url.URL{Scheme: "https", Host: net.JoinHostPort(leader, port), Path: "/readyz"}
-	if client == nil {
-		client = http.DefaultClient
-		target.Scheme = "http"
-	}
+	target := url.URL{Scheme: scheme, Host: net.JoinHostPort(leader, port), Path: "/readyz"}
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
 		return errors.New("HA mode is enabled but couldn't craft a request to the leader")

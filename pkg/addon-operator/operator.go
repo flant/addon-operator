@@ -139,7 +139,7 @@ func WithHTTPListeners(serverTLS *tls.Config, wrapAPI, wrapDebug func(http.Handl
 // and certificate name. Redirects fail the probe to keep verification bound to the leader.
 func WithLeaderReadinessTLS(roots *x509.CertPool, serverName string) Option {
 	return func(op *AddonOperator) {
-		op.leaderReadinessClient = leaderTLSClient(roots, serverName)
+		op.leaderReadinessClient = leaderProbeClient(leaderTLSConfig(roots, serverName))
 	}
 }
 
