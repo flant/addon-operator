@@ -2,8 +2,11 @@ package addon_operator
 
 import (
 	"context"
+	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"log/slog"
+	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -36,6 +39,7 @@ import (
 	shapp "github.com/flant/shell-operator/pkg/app"
 	runtimeConfig "github.com/flant/shell-operator/pkg/config"
 	"github.com/flant/shell-operator/pkg/debug"
+	"github.com/flant/shell-operator/pkg/endpoint"
 	bc "github.com/flant/shell-operator/pkg/hook/binding_context"
 	htypes "github.com/flant/shell-operator/pkg/hook/types"
 	shell_operator "github.com/flant/shell-operator/pkg/shell-operator"
@@ -98,7 +102,9 @@ type AddonOperator struct {
 	// LeaderElector represents leaderelection client for HA mode
 	LeaderElector *leaderelection.LeaderElector
 
-	leaderReadinessCheck func(context.Context, string) error
+	apiTCP, debugTCP      endpoint.TCPConfig
+	leaderReadinessClient *http.Client
+	leaderReadinessCheck  func(context.Context, string) error
 
 	// CRDExtraLabels contains labels for processing CRD files
 	// like heritage=addon-operator
@@ -120,11 +126,28 @@ func WithLogger(logger *log.Logger) Option {
 	}
 }
 
+// WithHTTPListeners configures TLS and per-listener middleware for API and debug TCP traffic.
+// Unix socket traffic bypasses both middleware and TLS.
+func WithHTTPListeners(serverTLS *tls.Config, wrapAPI, wrapDebug func(http.Handler) http.Handler) Option {
+	return func(op *AddonOperator) {
+		op.apiTCP = endpoint.TCPConfig{TLSConfig: serverTLS, Middleware: wrapAPI}
+		op.debugTCP = endpoint.TCPConfig{TLSConfig: serverTLS, Middleware: wrapDebug}
+	}
+}
+
+// WithLeaderReadinessTLS probes the elected leader over HTTPS using the supplied trust roots
+// and certificate name. Redirects fail the probe to keep verification bound to the leader.
+func WithLeaderReadinessTLS(roots *x509.CertPool, serverName string) Option {
+	return func(op *AddonOperator) {
+		op.leaderReadinessClient = leaderTLSClient(roots, serverName)
+	}
+}
+
 // WithLeaderReadinessCheck sets the leader probe used by standby replicas.
 // The check receives the leader identity and returns nil when the leader is ready.
 // It must honor context cancellation and support concurrent calls.
 // A returned error is logged at the debug level and is not sent to the client.
-// A nil check keeps the default HTTP probe on the operator's listen port.
+// A nil check keeps the built-in readiness probe on the operator's listen port.
 func WithLeaderReadinessCheck(check func(context.Context, string) error) Option {
 	return func(operator *AddonOperator) {
 		operator.leaderReadinessCheck = check
@@ -505,6 +528,7 @@ func (op *AddonOperator) Stop() {
 }
 
 func (op *AddonOperator) StartAPIServer() {
+	op.engine.APIServer.SetTCPConfig(op.apiTCP)
 	op.registerReadyzRoute()
 	op.registerProfilerRedirects()
 	// start http server with metrics

@@ -3,6 +3,7 @@ package addon_operator
 import (
 	"bytes"
 	"context"
+	"crypto/x509"
 	"errors"
 	"log/slog"
 	"net"
@@ -130,6 +131,48 @@ func TestReadinessDefaultLeaderCheck(t *testing.T) {
 			}
 		})
 	}
+}
+
+func TestLeaderReadinessTLS(t *testing.T) {
+	var requests atomic.Int32
+	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		requests.Add(1)
+		if r.URL.RequestURI() != "/readyz" || r.Method != http.MethodGet {
+			t.Errorf("unexpected readiness probe: %s %s", r.Method, r.URL.RequestURI())
+		}
+		w.WriteHeader(http.StatusOK)
+	}))
+	t.Cleanup(server.Close)
+	host, port, err := net.SplitHostPort(server.Listener.Addr().String())
+	require.NoError(t, err)
+	previousPort := app.ListenPort
+	app.ListenPort = port
+	t.Cleanup(func() { app.ListenPort = previousPort })
+	trusted := x509.NewCertPool()
+	trusted.AddCert(server.Certificate())
+	name := server.Certificate().DNSNames[0]
+	for _, tc := range []struct {
+		description, name string
+		roots             *x509.CertPool
+		success           bool
+	}{
+		{"trusted leader", name, trusted, true},
+		{"wrong server name", "other.invalid", trusted, false},
+		{"unknown CA", name, x509.NewCertPool(), false},
+	} {
+		t.Run(tc.description, func(t *testing.T) {
+			op := &AddonOperator{}
+			WithLeaderReadinessTLS(tc.roots, tc.name)(op)
+			defer op.leaderReadinessClient.CloseIdleConnections()
+			err := op.defaultLeaderReadinessCheck(context.Background(), host)
+			if tc.success {
+				require.NoError(t, err)
+			} else {
+				require.Error(t, err)
+			}
+		})
+	}
+	require.EqualValues(t, 1, requests.Load())
 }
 
 func TestReadinessWithoutLeader(t *testing.T) {
