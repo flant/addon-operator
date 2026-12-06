@@ -3,6 +3,7 @@ package addon_operator
 import (
 	"context"
 	"crypto/tls"
+	"crypto/x509"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -101,8 +102,9 @@ type AddonOperator struct {
 	// LeaderElector represents leaderelection client for HA mode
 	LeaderElector *leaderelection.LeaderElector
 
-	apiTCP   endpoint.TCPConfig
-	debugTCP endpoint.TCPConfig
+	apiTCP      endpoint.TCPConfig
+	debugTCP    endpoint.TCPConfig
+	leaderProbe *ReadinessProbe
 
 	// CRDExtraLabels contains labels for processing CRD files
 	// like heritage=addon-operator
@@ -129,6 +131,13 @@ func WithLogger(logger *log.Logger) Option {
 func (op *AddonOperator) SetHTTPListeners(serverTLS *tls.Config, wrapAPI, wrapDebug func(http.Handler) http.Handler) {
 	op.apiTCP = endpoint.TCPConfig{TLSConfig: serverTLS, Middleware: wrapAPI}
 	op.debugTCP = endpoint.TCPConfig{TLSConfig: serverTLS, Middleware: wrapDebug}
+}
+
+// SetLeaderReadinessTLS makes standby replicas probe the leader over HTTPS and verify its
+// certificate against roots and serverName. Use it with SetHTTPListeners when the serving
+// certificate comes from a private CA or does not list the replicas' own names.
+func (op *AddonOperator) SetLeaderReadinessTLS(roots *x509.CertPool, serverName string) {
+	op.leaderProbe = NewTLSReadinessProbe(roots, serverName)
 }
 
 // WithConfig wires an externally-built *app.Config into the operator. This is
