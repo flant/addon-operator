@@ -3,20 +3,15 @@ package addon_operator
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
-	"log/slog"
 	"net"
 	"net/http"
 	"net/url"
 	"strings"
 	"time"
 
-	"github.com/deckhouse/deckhouse/pkg/log"
-
-	"github.com/flant/addon-operator/pkg"
 	"github.com/flant/addon-operator/pkg/addon-operator/converge"
 	"github.com/flant/addon-operator/pkg/app"
 )
@@ -82,17 +77,7 @@ func (op *AddonOperator) checkLeaderReadiness(ctx context.Context, w http.Respon
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
-	if op.leaderReadinessCheck != nil {
-		if err := op.leaderReadinessCheck(ctx, leader); err != nil {
-			// The cause goes to the log only: /readyz may be served without authentication.
-			op.Logger.Debug("leader readiness check failed",
-				slog.String(pkg.LogKeyLeader, leader),
-				log.Err(err))
-			http.Error(w, "HA mode is enabled but couldn't check the leader's readiness", http.StatusInternalServerError)
-
-			return
-		}
-	} else if err := op.defaultLeaderReadinessCheck(ctx, leader); err != nil {
+	if err := op.probeLeaderReadiness(ctx, leader); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -101,40 +86,33 @@ func (op *AddonOperator) checkLeaderReadiness(ctx context.Context, w http.Respon
 	_, _ = w.Write([]byte("HA mode is enabled and waiting for acquiring the lock.\n"))
 }
 
-func (op *AddonOperator) defaultLeaderReadinessCheck(ctx context.Context, leader string) error {
-	if op.leaderReadinessClient == nil {
-		return probeLeader(ctx, leader, app.ListenPort, "http", http.DefaultClient)
+func (op *AddonOperator) probeLeaderReadiness(ctx context.Context, leader string) error {
+	if op.apiTCP.TLSConfig != nil {
+		return ProbeReadiness(ctx, leader, app.ListenPort, true)
 	}
 
-	return probeLeader(ctx, leader, app.ListenPort, "https", op.leaderReadinessClient)
+	return probeLeader(ctx, leader, app.ListenPort, "http", http.DefaultClient)
 }
 
-// NewLeaderReadinessCheck returns a reusable GET /readyz probe for an elected leader.
-// Supplying a CA pool or a certificate name enables verified HTTPS. With neither, it uses HTTP.
-func NewLeaderReadinessCheck(port string, roots *x509.CertPool, serverName string) func(context.Context, string) error {
+var readinessHTTPClient = &http.Client{
+	Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{
+			MinVersion: tls.VersionTLS12,
+			// Anonymous readiness probes address pods whose names may be absent from the certificate.
+			InsecureSkipVerify: true,
+		},
+	},
+}
+
+// ProbeReadiness follows redirects from an anonymous GET /readyz and requires a final HTTP 200.
+// HTTPS accepts the peer's certificate without verifying its identity.
+func ProbeReadiness(ctx context.Context, host, port string, useHTTPS bool) error {
 	scheme := "http"
-
-	var config *tls.Config
-
-	if roots != nil || serverName != "" {
+	if useHTTPS {
 		scheme = "https"
-		config = leaderTLSConfig(roots, serverName)
 	}
 
-	client := leaderProbeClient(config)
-
-	return func(ctx context.Context, leader string) error { return probeLeader(ctx, leader, port, scheme, client) }
-}
-
-func leaderTLSConfig(roots *x509.CertPool, serverName string) *tls.Config {
-	return &tls.Config{RootCAs: roots, ServerName: serverName, MinVersion: tls.VersionTLS12}
-}
-
-func leaderProbeClient(config *tls.Config) *http.Client {
-	return &http.Client{
-		Transport:     &http.Transport{TLSClientConfig: config},
-		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
-	}
+	return probeLeader(ctx, host, port, scheme, readinessHTTPClient)
 }
 
 func probeLeader(ctx context.Context, leader, port, scheme string, client *http.Client) error {

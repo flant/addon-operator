@@ -1,11 +1,8 @@
 package addon_operator
 
 import (
-	"bytes"
 	"context"
-	"crypto/x509"
-	"errors"
-	"log/slog"
+	"crypto/tls"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -27,144 +24,80 @@ import (
 	"github.com/flant/addon-operator/pkg/app"
 )
 
-func TestReadinessCustomLeaderCheck(t *testing.T) {
-	for _, tc := range []struct {
-		name   string
-		err    error
-		cancel bool
-		status int
-		logged string
-	}{
-		{name: "ready", status: http.StatusOK},
-		{
-			name: "not ready", err: errors.New("leader is not ready"),
-			status: http.StatusInternalServerError, logged: "leader is not ready",
-		},
-		{
-			name: "request canceled", cancel: true,
-			status: http.StatusInternalServerError, logged: context.Canceled.Error(),
-		},
-	} {
-		t.Run(tc.name, func(t *testing.T) {
+func TestReadinessLeaderCheck(t *testing.T) {
+	for _, status := range []int{http.StatusOK, http.StatusServiceUnavailable} {
+		t.Run(http.StatusText(status), func(t *testing.T) {
 			var requests atomic.Int32
-			leader := readinessHTTPServer(t, func(w http.ResponseWriter, _ *http.Request) {
+			leader := readinessHTTPServer(t, func(w http.ResponseWriter, request *http.Request) {
 				requests.Add(1)
-				w.WriteHeader(http.StatusOK)
-			})
-			var logs bytes.Buffer
-			op := &AddonOperator{
-				LeaderElector: readinessElector(t, "standby", leader),
-				Logger:        log.NewLogger(log.WithOutput(&logs), log.WithLevel(slog.LevelDebug)),
-			}
-			type contextKey struct{}
-			ctx, cancel := context.WithCancel(context.WithValue(context.Background(), contextKey{}, "request value"))
-			defer cancel()
-			called := false
-			var started time.Time
-			WithLeaderReadinessCheck(func(ctx context.Context, identity string) error {
-				called = true
-				require.Equal(t, leader, identity)
-				require.Equal(t, "request value", ctx.Value(contextKey{}))
-				deadline, ok := ctx.Deadline()
-				require.True(t, ok, "leader check needs a deadline")
-				require.False(t, deadline.Before(started.Add(3*time.Second)))
-				require.False(t, deadline.After(time.Now().Add(3*time.Second)))
-				if tc.cancel {
-					cancel()
-					require.ErrorIs(t, ctx.Err(), context.Canceled)
-					return ctx.Err()
+				if request.Method != http.MethodGet || request.URL.RequestURI() != "/readyz" {
+					t.Errorf("unexpected leader request: %s %s", request.Method, request.URL.RequestURI())
 				}
-				return tc.err
-			})(op)
-
+				w.WriteHeader(status)
+			})
+			op := &AddonOperator{LeaderElector: readinessElector(t, "standby", leader), Logger: log.NewNop()}
 			response := httptest.NewRecorder()
-			request := httptest.NewRequest(http.MethodGet, "/readyz", nil).WithContext(ctx)
-			started = time.Now()
-			op.handleReadinessCheck(response, request)
-			require.Equal(t, tc.status, response.Code)
-			require.True(t, called)
-			require.Zero(t, requests.Load(), "custom checks must not fall back to HTTP")
-			if tc.logged == "" {
-				require.Empty(t, logs.String())
-				return
+			op.handleReadinessCheck(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+			if status == http.StatusOK {
+				require.Equal(t, http.StatusOK, response.Code)
+				require.Equal(t, "HA mode is enabled and waiting for acquiring the lock.\n", response.Body.String())
+			} else {
+				require.Equal(t, http.StatusInternalServerError, response.Code)
+				require.Equal(t, "HA mode is enabled but the leader's status response code isn't OK\n", response.Body.String())
 			}
-			require.Contains(t, logs.String(), "leader readiness check failed")
-			require.Contains(t, logs.String(), leader)
-			require.Contains(t, logs.String(), tc.logged)
-			require.Equal(t, "HA mode is enabled but couldn't check the leader's readiness\n", response.Body.String())
+			require.EqualValues(t, 1, requests.Load())
 		})
 	}
 }
 
-func TestReadinessDefaultLeaderCheck(t *testing.T) {
-	for _, option := range []struct {
-		name  string
-		apply Option
-	}{
-		{name: "absent"},
-		{name: "nil", apply: WithLeaderReadinessCheck(nil)},
-	} {
-		t.Run(option.name, func(t *testing.T) {
-			for _, status := range []int{http.StatusOK, http.StatusServiceUnavailable} {
-				t.Run(http.StatusText(status), func(t *testing.T) {
-					var requests atomic.Int32
-					leader := readinessHTTPServer(t, func(w http.ResponseWriter, request *http.Request) {
-						requests.Add(1)
-						if request.Method != http.MethodGet || request.URL.RequestURI() != "/readyz" {
-							t.Errorf("unexpected leader request: %s %s", request.Method, request.URL.RequestURI())
-						}
-						w.WriteHeader(status)
-					})
-					op := &AddonOperator{LeaderElector: readinessElector(t, "standby", leader), Logger: log.NewNop()}
-					if option.apply != nil {
-						option.apply(op)
-					}
-					response := httptest.NewRecorder()
-					op.handleReadinessCheck(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
-					if status == http.StatusOK {
-						require.Equal(t, http.StatusOK, response.Code)
-						require.Equal(t, "HA mode is enabled and waiting for acquiring the lock.\n", response.Body.String())
-					} else {
-						require.Equal(t, http.StatusInternalServerError, response.Code)
-						require.Equal(t, "HA mode is enabled but the leader's status response code isn't OK\n", response.Body.String())
-					}
-					require.EqualValues(t, 1, requests.Load())
+func TestLeaderReadinessFollowsRedirect(t *testing.T) {
+	for _, scheme := range []string{"http", "https"} {
+		for _, status := range []int{http.StatusOK, http.StatusServiceUnavailable} {
+			t.Run(scheme+"/"+http.StatusText(status), func(t *testing.T) {
+				var followed atomic.Bool
+				mux := http.NewServeMux()
+				mux.Handle("/readyz", http.RedirectHandler("/status", http.StatusFound))
+				mux.HandleFunc("/status", func(w http.ResponseWriter, _ *http.Request) {
+					followed.Store(true)
+					w.WriteHeader(status)
 				})
-			}
-		})
+
+				server := httptest.NewUnstartedServer(mux)
+				if scheme == "https" {
+					server.StartTLS()
+				} else {
+					server.Start()
+				}
+				t.Cleanup(server.Close)
+
+				host, port, err := net.SplitHostPort(server.Listener.Addr().String())
+				require.NoError(t, err)
+				err = ProbeReadiness(t.Context(), host, port, scheme == "https")
+				require.True(t, followed.Load())
+				if status == http.StatusOK {
+					require.NoError(t, err)
+				} else {
+					require.Error(t, err)
+				}
+			})
+		}
 	}
 }
 
-func TestLeaderReadinessHTTPRefusesRedirect(t *testing.T) {
-	var followed atomic.Bool
-	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.Path == "/readyz" {
-			http.Redirect(w, r, "/other", http.StatusFound)
-			return
-		}
-		followed.Store(true)
-	}))
-	defer server.Close()
-	host, port, err := net.SplitHostPort(server.Listener.Addr().String())
-	require.NoError(t, err)
-	check := NewLeaderReadinessCheck(port, nil, "")
-	require.Error(t, check(t.Context(), host))
-	require.False(t, followed.Load())
-}
-
-func TestLeaderReadinessHTTPBypassesProxy(t *testing.T) {
+func TestLeaderReadinessBypassesProxy(t *testing.T) {
 	// ProxyFromEnvironment caches its settings on first use in a process.
 	if os.Getenv("ADDON_TEST_LEADER_PROXY") == "1" {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		require.Error(t, NewLeaderReadinessCheck("4222", nil, "")(ctx, "leader.invalid"))
+		require.Error(t, ProbeReadiness(ctx, "leader.invalid", "4222", false))
+		require.Error(t, ProbeReadiness(ctx, "leader.invalid", "4222", true))
 		return
 	}
 	var proxied atomic.Bool
 	proxy := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { proxied.Store(true) }))
 	defer proxy.Close()
-	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestLeaderReadinessHTTPBypassesProxy$")
-	cmd.Env = append(os.Environ(), "ADDON_TEST_LEADER_PROXY=1", "HTTP_PROXY="+proxy.URL, "NO_PROXY=", "no_proxy=")
+	cmd := exec.CommandContext(t.Context(), os.Args[0], "-test.run=^TestLeaderReadinessBypassesProxy$")
+	cmd.Env = append(os.Environ(), "ADDON_TEST_LEADER_PROXY=1", "HTTP_PROXY="+proxy.URL, "HTTPS_PROXY="+proxy.URL, "NO_PROXY=", "no_proxy=")
 	out, err := cmd.CombinedOutput()
 	require.NoError(t, err, "%s", out)
 	require.False(t, proxied.Load())
@@ -172,58 +105,41 @@ func TestLeaderReadinessHTTPBypassesProxy(t *testing.T) {
 
 func TestLeaderReadinessTLS(t *testing.T) {
 	var requests atomic.Int32
-	server := httptest.NewTLSServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
 		if r.URL.RequestURI() != "/readyz" || r.Method != http.MethodGet {
 			t.Errorf("unexpected readiness probe: %s %s", r.Method, r.URL.RequestURI())
 		}
+		if r.Header.Get("Authorization") != "" || r.Header.Get("Cookie") != "" || len(r.TLS.PeerCertificates) != 0 {
+			t.Error("expected an anonymous readiness probe")
+		}
 		w.WriteHeader(http.StatusOK)
 	}))
+	server.TLS = &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: tls.RequestClientCert}
+	server.StartTLS()
 	t.Cleanup(server.Close)
-	host, port, err := net.SplitHostPort(server.Listener.Addr().String())
+	_, port, err := net.SplitHostPort(server.Listener.Addr().String())
 	require.NoError(t, err)
 	previousPort := app.ListenPort
 	app.ListenPort = port
 	t.Cleanup(func() { app.ListenPort = previousPort })
-	trusted := x509.NewCertPool()
-	trusted.AddCert(server.Certificate())
-	name := server.Certificate().DNSNames[0]
-	for _, tc := range []struct {
-		description, name string
-		roots             *x509.CertPool
-		success           bool
-	}{
-		{"trusted leader", name, trusted, true},
-		{"wrong server name", "other.invalid", trusted, false},
-		{"unknown CA", name, x509.NewCertPool(), false},
-	} {
-		t.Run(tc.description, func(t *testing.T) {
-			op := &AddonOperator{}
-			WithLeaderReadinessTLS(tc.roots, tc.name)(op)
-			defer op.leaderReadinessClient.CloseIdleConnections()
-			err := op.defaultLeaderReadinessCheck(context.Background(), host)
-			if tc.success {
-				require.NoError(t, err)
-			} else {
-				require.Error(t, err)
-			}
-		})
-	}
+	const host = "localhost"
+	require.Error(t, server.Certificate().VerifyHostname(host))
+	op := &AddonOperator{}
+	op.SetHTTPListeners(server.TLS, nil, nil)
+	require.NoError(t, op.probeLeaderReadiness(t.Context(), host))
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	require.Error(t, ProbeReadiness(ctx, host, port, true))
 	require.EqualValues(t, 1, requests.Load())
 }
 
 func TestReadinessWithoutLeader(t *testing.T) {
 	op := &AddonOperator{LeaderElector: readinessElector(t, "standby", ""), Logger: log.NewNop()}
-	called := false
-	WithLeaderReadinessCheck(func(context.Context, string) error {
-		called = true
-		return nil
-	})(op)
 	response := httptest.NewRecorder()
 	op.handleReadinessCheck(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
 	require.Equal(t, http.StatusInternalServerError, response.Code)
 	require.Equal(t, "HA mode is enabled but no leader is elected\n", response.Body.String())
-	require.False(t, called)
 }
 
 func TestReadinessLocalConverge(t *testing.T) {
@@ -235,11 +151,6 @@ func TestReadinessLocalConverge(t *testing.T) {
 				if mode == "leader" {
 					op.LeaderElector = readinessElector(t, "self", "self")
 				}
-				called := false
-				WithLeaderReadinessCheck(func(context.Context, string) error {
-					called = true
-					return errors.New("must not check a remote leader")
-				})(op)
 				response := httptest.NewRecorder()
 				op.handleReadinessCheck(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
 				if phase == converge.FirstDone {
@@ -249,7 +160,6 @@ func TestReadinessLocalConverge(t *testing.T) {
 					require.Equal(t, http.StatusInternalServerError, response.Code)
 					require.Equal(t, "Startup converge in progress\n", response.Body.String())
 				}
-				require.False(t, called)
 			}
 		})
 	}

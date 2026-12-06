@@ -3,7 +3,6 @@ package addon_operator
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -102,9 +101,8 @@ type AddonOperator struct {
 	// LeaderElector represents leaderelection client for HA mode
 	LeaderElector *leaderelection.LeaderElector
 
-	apiTCP, debugTCP      endpoint.TCPConfig
-	leaderReadinessClient *http.Client
-	leaderReadinessCheck  func(context.Context, string) error
+	apiTCP   endpoint.TCPConfig
+	debugTCP endpoint.TCPConfig
 
 	// CRDExtraLabels contains labels for processing CRD files
 	// like heritage=addon-operator
@@ -126,32 +124,11 @@ func WithLogger(logger *log.Logger) Option {
 	}
 }
 
-// WithHTTPListeners configures TLS and per-listener middleware for API and debug TCP traffic.
-// Unix socket traffic bypasses both middleware and TLS.
-func WithHTTPListeners(serverTLS *tls.Config, wrapAPI, wrapDebug func(http.Handler) http.Handler) Option {
-	return func(op *AddonOperator) {
-		op.apiTCP = endpoint.TCPConfig{TLSConfig: serverTLS, Middleware: wrapAPI}
-		op.debugTCP = endpoint.TCPConfig{TLSConfig: serverTLS, Middleware: wrapDebug}
-	}
-}
-
-// WithLeaderReadinessTLS probes the elected leader over HTTPS using the supplied trust roots
-// and certificate name. Redirects fail the probe to keep verification bound to the leader.
-func WithLeaderReadinessTLS(roots *x509.CertPool, serverName string) Option {
-	return func(op *AddonOperator) {
-		op.leaderReadinessClient = leaderProbeClient(leaderTLSConfig(roots, serverName))
-	}
-}
-
-// WithLeaderReadinessCheck sets the leader probe used by standby replicas.
-// The check receives the leader identity and returns nil when the leader is ready.
-// It must honor context cancellation and support concurrent calls.
-// A returned error is logged at the debug level and is not sent to the client.
-// A nil check keeps the built-in readiness probe on the operator's listen port.
-func WithLeaderReadinessCheck(check func(context.Context, string) error) Option {
-	return func(operator *AddonOperator) {
-		operator.leaderReadinessCheck = check
-	}
+// SetHTTPListeners configures TLS and per-listener middleware for API and debug TCP traffic.
+// Call it before starting either listener. The Unix socket keeps its local handler.
+func (op *AddonOperator) SetHTTPListeners(serverTLS *tls.Config, wrapAPI, wrapDebug func(http.Handler) http.Handler) {
+	op.apiTCP = endpoint.TCPConfig{TLSConfig: serverTLS, Middleware: wrapAPI}
+	op.debugTCP = endpoint.TCPConfig{TLSConfig: serverTLS, Middleware: wrapDebug}
 }
 
 // WithConfig wires an externally-built *app.Config into the operator. This is
