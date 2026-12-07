@@ -76,7 +76,7 @@ func (op *AddonOperator) checkLeaderReadiness(ctx context.Context, w http.Respon
 // leaderReadinessProbe reaches the leader over the scheme of the API listener.
 func (op *AddonOperator) leaderReadinessProbe() readinessProbe {
 	if op.tcp.TLSConfig != nil {
-		return tlsReadinessProbe
+		return unverifiedTLSReadinessProbe
 	}
 
 	return plainReadinessProbe
@@ -92,7 +92,7 @@ type readinessProbe struct {
 var (
 	plainReadinessProbe = readinessProbe{scheme: "http", client: &http.Client{Transport: &http.Transport{}}}
 	// The certificate of the replica is not verified: the public /readyz needs no proof of who serves it.
-	tlsReadinessProbe = readinessProbe{scheme: "https", client: &http.Client{Transport: &http.Transport{
+	unverifiedTLSReadinessProbe = readinessProbe{scheme: "https", client: &http.Client{Transport: &http.Transport{
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec
 	}}}
 )

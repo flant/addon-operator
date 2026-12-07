@@ -66,7 +66,7 @@ func TestLeaderReadinessFollowsRedirect(t *testing.T) {
 				probe := plainReadinessProbe
 				if scheme == "https" {
 					server.StartTLS()
-					probe = tlsReadinessProbe
+					probe = unverifiedTLSReadinessProbe
 				} else {
 					server.Start()
 				}
@@ -92,7 +92,7 @@ func TestLeaderReadinessBypassesProxy(t *testing.T) {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
 		require.Error(t, plainReadinessProbe.check(ctx, "leader.invalid", "4222"))
-		require.Error(t, tlsReadinessProbe.check(ctx, "leader.invalid", "4222"))
+		require.Error(t, unverifiedTLSReadinessProbe.check(ctx, "leader.invalid", "4222"))
 		return
 	}
 	var proxied atomic.Bool
