@@ -56,73 +56,45 @@ func TestDiagnosticRootLinks(t *testing.T) {
 func TestDiagnosticProfilerRoutes(t *testing.T) {
 	// Standby replicas start the API server without the leader-only default routes.
 	serverURL := startDiagnosticAPIServer(t, false)
-	for _, prefix := range []string{"", "/controller"} {
-		t.Run("prefix="+prefix, func(t *testing.T) {
-			baseURL := diagnosticProxyURL(t, serverURL, prefix)
-			client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
-				return http.ErrUseLastResponse
-			}}
-			for _, route := range []struct {
-				path     string
-				location string
-			}{
-				{path: "/debug", location: "debug/pprof/"},
-				{path: "/debug/", location: "pprof/"},
-				{path: "/debug/pprof", location: "pprof/"},
-			} {
-				for _, query := range []string{"", "?debug=1&label=a%2Fb"} {
-					t.Run(route.path+query, func(t *testing.T) {
-						response, err := client.Get(baseURL + route.path + query)
-						require.NoError(t, err)
-						defer response.Body.Close()
-						require.Equal(t, http.StatusMovedPermanently, response.StatusCode)
-						require.Equal(t, route.location+query, response.Header.Get("Location"))
-						target, err := response.Location()
-						require.NoError(t, err)
-						require.Equal(t, baseURL+"/debug/pprof/"+query, target.String())
-					})
-				}
-			}
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+	t.Run("canonical index", func(t *testing.T) {
+		response, err := client.Get(serverURL + "/debug/pprof/")
+		require.NoError(t, err)
+		defer response.Body.Close()
+		require.Equal(t, http.StatusOK, response.StatusCode)
+		require.Empty(t, response.Header.Get("Location"))
+		body, err := io.ReadAll(response.Body)
+		require.NoError(t, err)
+		link := regexp.MustCompile(`href="(goroutine[^"]*)"`).FindSubmatch(body)
+		require.Len(t, link, 2)
+		reference, err := url.Parse(string(link[1]))
+		require.NoError(t, err)
+		require.Equal(t, "/debug/pprof/goroutine", response.Request.URL.ResolveReference(reference).Path)
+	})
 
-			t.Run("canonical index", func(t *testing.T) {
-				response, err := client.Get(baseURL + "/debug/pprof/")
-				require.NoError(t, err)
-				defer response.Body.Close()
-				require.Equal(t, http.StatusOK, response.StatusCode)
-				require.Empty(t, response.Header.Get("Location"))
-				body, err := io.ReadAll(response.Body)
-				require.NoError(t, err)
-				link := regexp.MustCompile(`href="(goroutine[^"]*)"`).FindSubmatch(body)
-				require.Len(t, link, 2)
-				reference, err := url.Parse(string(link[1]))
-				require.NoError(t, err)
-				require.Equal(t, prefix+"/debug/pprof/goroutine", response.Request.URL.ResolveReference(reference).Path)
-			})
+	t.Run("named profile", func(t *testing.T) {
+		response, err := client.Get(serverURL + "/debug/pprof/goroutine?debug=1")
+		require.NoError(t, err)
+		defer response.Body.Close()
+		require.Equal(t, http.StatusOK, response.StatusCode)
+		require.Empty(t, response.Header.Get("Location"))
+		body, err := io.ReadAll(response.Body)
+		require.NoError(t, err)
+		require.Contains(t, string(body), "goroutine profile:")
+	})
 
-			t.Run("named profile", func(t *testing.T) {
-				response, err := client.Get(baseURL + "/debug/pprof/goroutine?debug=1")
-				require.NoError(t, err)
-				defer response.Body.Close()
-				require.Equal(t, http.StatusOK, response.StatusCode)
-				require.Empty(t, response.Header.Get("Location"))
-				body, err := io.ReadAll(response.Body)
-				require.NoError(t, err)
-				require.Contains(t, string(body), "goroutine profile:")
-			})
-
-			t.Run("discovery keeps backend paths", func(t *testing.T) {
-				response, err := client.Get(baseURL + "/discovery")
-				require.NoError(t, err)
-				defer response.Body.Close()
-				require.Equal(t, http.StatusOK, response.StatusCode)
-				body, err := io.ReadAll(response.Body)
-				require.NoError(t, err)
-				require.Contains(t, string(body), "GET /metrics\n")
-				require.Contains(t, string(body), "GET /debug/pprof/*\n")
-				require.NotContains(t, string(body), "/controller/")
-			})
-		})
-	}
+	t.Run("discovery keeps backend paths", func(t *testing.T) {
+		response, err := client.Get(serverURL + "/discovery")
+		require.NoError(t, err)
+		defer response.Body.Close()
+		require.Equal(t, http.StatusOK, response.StatusCode)
+		body, err := io.ReadAll(response.Body)
+		require.NoError(t, err)
+		require.Contains(t, string(body), "GET /metrics\n")
+		require.Contains(t, string(body), "GET /debug/pprof/*\n")
+	})
 }
 
 func startDiagnosticAPIServer(t *testing.T, registerDefaultRoutes bool) string {

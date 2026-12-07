@@ -516,7 +516,6 @@ func (op *AddonOperator) Stop() {
 func (op *AddonOperator) StartAPIServer() {
 	op.engine.APIServer.SetTCPConfig(op.apiTCP)
 	op.registerReadyzRoute()
-	op.registerProfilerRedirects()
 	// start http server with metrics
 	op.engine.APIServer.Start(op.ctx)
 }

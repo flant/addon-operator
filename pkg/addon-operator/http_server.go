@@ -22,21 +22,6 @@ func (op *AddonOperator) registerReadyzRoute() {
 	op.engine.APIServer.RegisterRoute(http.MethodGet, "/readyz", op.handleReadinessCheck)
 }
 
-func (op *AddonOperator) registerProfilerRedirects() {
-	op.engine.APIServer.RegisterRoute(http.MethodGet, "/debug", redirectToProfilerIndex("debug/pprof/"))
-	op.engine.APIServer.RegisterRoute(http.MethodGet, "/debug/", redirectToProfilerIndex("pprof/"))
-	op.engine.APIServer.RegisterRoute(http.MethodGet, "/debug/pprof", redirectToProfilerIndex("pprof/"))
-}
-
-func redirectToProfilerIndex(relativePath string) http.HandlerFunc {
-	return func(writer http.ResponseWriter, request *http.Request) {
-		// Relative redirects preserve the external path prefix of a reverse proxy.
-		location := url.URL{Path: relativePath, RawQuery: request.URL.RawQuery}
-		writer.Header().Set("Location", location.String())
-		writer.WriteHeader(http.StatusMovedPermanently)
-	}
-}
-
 // handleReadinessCheck responds with the readiness state of the operator
 func (op *AddonOperator) handleReadinessCheck(w http.ResponseWriter, req *http.Request) {
 	if op.LeaderElector == nil {
