@@ -17,7 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/flant/addon-operator/pkg/addon-operator/converge"
-	"github.com/flant/shell-operator/pkg/endpoint"
+	"github.com/flant/shell-operator/pkg/api"
 	shell_operator "github.com/flant/shell-operator/pkg/shell-operator"
 )
 
@@ -97,7 +97,7 @@ func TestDiagnosticProfilerRoutes(t *testing.T) {
 // accessHeader admits a request whose X-Test-Access header names the access that the route requires.
 type accessHeader struct{}
 
-func (accessHeader) Require(access endpoint.Access) func(http.Handler) http.Handler {
+func (accessHeader) Require(access api.Access) func(http.Handler) http.Handler {
 	return func(next http.Handler) http.Handler {
 		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 			if r.Header.Get("X-Test-Access") != string(access) {
@@ -116,18 +116,18 @@ func TestAPIRoutesAccess(t *testing.T) {
 		return http.ErrUseLastResponse
 	}}
 
-	for path, required := range map[string]endpoint.Access{
+	for path, required := range map[string]api.Access{
 		"/healthz":         "",
 		"/readyz":          "",
-		"/":                endpoint.AccessDebug,
-		"/status/converge": endpoint.AccessDebug,
-		"/discovery":       endpoint.AccessDebug,
-		"/debug/pprof/":    endpoint.AccessDebug,
-		"/debug/pprof":     endpoint.AccessDebug,
-		"/metrics":         endpoint.AccessMetrics,
-		"/metrics/hooks":   endpoint.AccessMetrics,
+		"/":                api.AccessDebug,
+		"/status/converge": api.AccessDebug,
+		"/discovery":       api.AccessDebug,
+		"/debug/pprof/":    api.AccessDebug,
+		"/debug/pprof":     api.AccessDebug,
+		"/metrics":         api.AccessMetrics,
+		"/metrics/hooks":   api.AccessMetrics,
 	} {
-		for _, access := range []endpoint.Access{"", endpoint.AccessDebug, endpoint.AccessMetrics} {
+		for _, access := range []api.Access{"", api.AccessDebug, api.AccessMetrics} {
 			request, err := http.NewRequest(http.MethodGet, serverURL+path, nil)
 			require.NoError(t, err)
 			request.Header.Set("X-Test-Access", string(access))
@@ -145,7 +145,7 @@ func TestAPIRoutesAccess(t *testing.T) {
 	}
 }
 
-func startDiagnosticAPIServer(t *testing.T, registerDefaultRoutes bool, authorizer endpoint.Authorizer) string {
+func startDiagnosticAPIServer(t *testing.T, registerDefaultRoutes bool, authorizer api.Authorizer) string {
 	t.Helper()
 	t.Setenv("FLANT_KUBE_CLIENT_IN_MEMORY_DISCOVERY_CACHE", "true")
 	kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")

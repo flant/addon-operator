@@ -34,10 +34,10 @@ import (
 	taskservice "github.com/flant/addon-operator/pkg/task/service"
 	"github.com/flant/addon-operator/pkg/utils"
 	"github.com/flant/kube-client/client"
+	"github.com/flant/shell-operator/pkg/api"
 	shapp "github.com/flant/shell-operator/pkg/app"
 	runtimeConfig "github.com/flant/shell-operator/pkg/config"
 	"github.com/flant/shell-operator/pkg/debug"
-	"github.com/flant/shell-operator/pkg/endpoint"
 	bc "github.com/flant/shell-operator/pkg/hook/binding_context"
 	htypes "github.com/flant/shell-operator/pkg/hook/types"
 	shell_operator "github.com/flant/shell-operator/pkg/shell-operator"
@@ -101,7 +101,7 @@ type AddonOperator struct {
 	LeaderElector *leaderelection.LeaderElector
 
 	// tcp configures the API and debug TCP listeners.
-	tcp endpoint.TCPConfig
+	tcp api.TCPConfig
 
 	// CRDExtraLabels contains labels for processing CRD files
 	// like heritage=addon-operator
@@ -125,8 +125,8 @@ func WithLogger(logger *log.Logger) Option {
 
 // SetHTTPListeners makes the API and debug TCP listeners serve TLS and check access to their protected routes.
 // Call it before starting either listener. The Unix socket of the debug server stays unprotected.
-func (op *AddonOperator) SetHTTPListeners(serverTLS *tls.Config, authorizer endpoint.Authorizer) {
-	op.tcp = endpoint.TCPConfig{TLSConfig: serverTLS, Authorizer: authorizer}
+func (op *AddonOperator) SetHTTPListeners(serverTLS *tls.Config, authorizer api.Authorizer) {
+	op.tcp = api.TCPConfig{TLSConfig: serverTLS, Authorizer: authorizer}
 }
 
 // WithConfig wires an externally-built *app.Config into the operator. This is

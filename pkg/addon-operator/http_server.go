@@ -14,7 +14,7 @@ import (
 
 	"github.com/flant/addon-operator/pkg/addon-operator/converge"
 	"github.com/flant/addon-operator/pkg/app"
-	"github.com/flant/shell-operator/pkg/endpoint"
+	"github.com/flant/shell-operator/pkg/api"
 )
 
 // registerReadyzRoute registers a readiness endpoint for the AddonOperator.
@@ -125,14 +125,14 @@ func (p readinessProbe) check(ctx context.Context, host, port string) error {
 
 // registerDefaultRoutes sets up the standard HTTP endpoints for the AddonOperator
 func (op *AddonOperator) registerDefaultRoutes() {
-	api := op.engine.APIServer
+	apiServer := op.engine.APIServer
 
 	// The health probe stays unprotected: kubelet sends no token.
-	api.RegisterRoute(http.MethodGet, "/healthz", op.handleHealthCheck)
+	apiServer.RegisterRoute(http.MethodGet, "/healthz", op.handleHealthCheck)
 
 	// The HTML overview page and the converge status require debug access.
-	api.RegisterProtectedRoute(endpoint.AccessDebug, http.MethodGet, "/", op.handleRootPage)
-	api.RegisterProtectedRoute(endpoint.AccessDebug, http.MethodGet, "/status/converge", op.handleConvergeStatus)
+	apiServer.RegisterProtectedRoute(api.AccessDebug, http.MethodGet, "/", op.handleRootPage)
+	apiServer.RegisterProtectedRoute(api.AccessDebug, http.MethodGet, "/status/converge", op.handleConvergeStatus)
 }
 
 // handleRootPage serves the main HTML page with links to all available endpoints
