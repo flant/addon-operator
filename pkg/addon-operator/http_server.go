@@ -3,7 +3,6 @@ package addon_operator
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -15,9 +14,11 @@ import (
 
 	"github.com/flant/addon-operator/pkg/addon-operator/converge"
 	"github.com/flant/addon-operator/pkg/app"
+	"github.com/flant/shell-operator/pkg/endpoint"
 )
 
-// registerReadyzRoute registers a readiness endpoint for the AddonOperator
+// registerReadyzRoute registers a readiness endpoint for the AddonOperator.
+// The probe stays unprotected: kubelet sends no token.
 func (op *AddonOperator) registerReadyzRoute() {
 	op.engine.APIServer.RegisterRoute(http.MethodGet, "/readyz", op.handleReadinessCheck)
 }
@@ -63,7 +64,7 @@ func (op *AddonOperator) checkLeaderReadiness(ctx context.Context, w http.Respon
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
-	if err := op.leaderReadinessProbe().Check(ctx, leader, app.ListenPort); err != nil {
+	if err := op.leaderReadinessProbe().check(ctx, leader, app.ListenPort); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -72,58 +73,32 @@ func (op *AddonOperator) checkLeaderReadiness(ctx context.Context, w http.Respon
 	_, _ = w.Write([]byte("HA mode is enabled and waiting for acquiring the lock.\n"))
 }
 
-// leaderReadinessProbe selects how a standby replica reaches the leader.
-// A TLS listener without SetLeaderReadinessTLS is verified against the system roots
-// and the leader's own host name.
-func (op *AddonOperator) leaderReadinessProbe() *ReadinessProbe {
-	switch {
-	case op.leaderProbe != nil:
-		return op.leaderProbe
-	case op.apiTCP.TLSConfig != nil:
-		return systemRootsReadinessProbe
-	default:
-		return plainReadinessProbe
+// leaderReadinessProbe reaches the leader over the scheme of the API listener.
+func (op *AddonOperator) leaderReadinessProbe() readinessProbe {
+	if op.tcp.TLSConfig != nil {
+		return tlsReadinessProbe
 	}
+
+	return plainReadinessProbe
 }
 
-var (
-	plainReadinessProbe       = NewReadinessProbe()
-	systemRootsReadinessProbe = NewTLSReadinessProbe(nil, "")
-)
-
-// ReadinessProbe sends an anonymous GET /readyz to an operator replica.
+// readinessProbe sends an anonymous GET /readyz to an operator replica.
 // It bypasses proxies, follows redirects and requires a final HTTP 200.
-type ReadinessProbe struct {
+type readinessProbe struct {
 	scheme string
 	client *http.Client
 }
 
-// NewReadinessProbe returns a probe over plain HTTP.
-func NewReadinessProbe() *ReadinessProbe {
-	return &ReadinessProbe{scheme: "http", client: &http.Client{Transport: &http.Transport{}}}
-}
+var (
+	plainReadinessProbe = readinessProbe{scheme: "http", client: &http.Client{Transport: &http.Transport{}}}
+	// The certificate of the replica is not verified: the public /readyz needs no proof of who serves it.
+	tlsReadinessProbe = readinessProbe{scheme: "https", client: &http.Client{Transport: &http.Transport{
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec
+	}}}
+)
 
-// NewTLSReadinessProbe returns a probe over HTTPS that verifies the replica's certificate.
-// Replicas are addressed by pod names and addresses that a shared certificate may not list:
-// a non-empty serverName is the name the certificate must be valid for.
-// Nil roots select the system roots.
-func NewTLSReadinessProbe(roots *x509.CertPool, serverName string) *ReadinessProbe {
-	return &ReadinessProbe{
-		scheme: "https",
-		client: &http.Client{
-			Transport: &http.Transport{
-				TLSClientConfig: &tls.Config{
-					MinVersion: tls.VersionTLS12,
-					RootCAs:    roots,
-					ServerName: serverName,
-				},
-			},
-		},
-	}
-}
-
-// Check probes the replica that listens on host and port.
-func (p *ReadinessProbe) Check(ctx context.Context, host, port string) error {
+// check probes the replica that listens on host and port.
+func (p readinessProbe) check(ctx context.Context, host, port string) error {
 	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
 		host = host[1 : len(host)-1]
 	}
@@ -150,14 +125,14 @@ func (p *ReadinessProbe) Check(ctx context.Context, host, port string) error {
 
 // registerDefaultRoutes sets up the standard HTTP endpoints for the AddonOperator
 func (op *AddonOperator) registerDefaultRoutes() {
-	// Register root endpoint with HTML overview page
-	op.engine.APIServer.RegisterRoute(http.MethodGet, "/", op.handleRootPage)
+	api := op.engine.APIServer
 
-	// Register health check endpoint
-	op.engine.APIServer.RegisterRoute(http.MethodGet, "/healthz", op.handleHealthCheck)
+	// The health probe stays unprotected: kubelet sends no token.
+	api.RegisterRoute(http.MethodGet, "/healthz", op.handleHealthCheck)
 
-	// Register converge status endpoint
-	op.engine.APIServer.RegisterRoute(http.MethodGet, "/status/converge", op.handleConvergeStatus)
+	// The HTML overview page and the converge status require debug access.
+	api.RegisterProtectedRoute(endpoint.AccessDebug, http.MethodGet, "/", op.handleRootPage)
+	api.RegisterProtectedRoute(endpoint.AccessDebug, http.MethodGet, "/status/converge", op.handleConvergeStatus)
 }
 
 // handleRootPage serves the main HTML page with links to all available endpoints

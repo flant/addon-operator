@@ -17,11 +17,12 @@ import (
 	"github.com/stretchr/testify/require"
 
 	"github.com/flant/addon-operator/pkg/addon-operator/converge"
+	"github.com/flant/shell-operator/pkg/endpoint"
 	shell_operator "github.com/flant/shell-operator/pkg/shell-operator"
 )
 
 func TestDiagnosticRootLinks(t *testing.T) {
-	serverURL := startDiagnosticAPIServer(t, true)
+	serverURL := startDiagnosticAPIServer(t, true, nil)
 	response, err := http.Get(serverURL + "/")
 	require.NoError(t, err)
 	defer response.Body.Close()
@@ -43,7 +44,7 @@ func TestDiagnosticRootLinks(t *testing.T) {
 
 func TestDiagnosticProfilerRoutes(t *testing.T) {
 	// Standby replicas start the API server without the leader-only default routes.
-	serverURL := startDiagnosticAPIServer(t, false)
+	serverURL := startDiagnosticAPIServer(t, false, nil)
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
@@ -73,6 +74,14 @@ func TestDiagnosticProfilerRoutes(t *testing.T) {
 		require.Contains(t, string(body), "goroutine profile:")
 	})
 
+	t.Run("index without the trailing slash keeps the query", func(t *testing.T) {
+		response, err := client.Get(serverURL + "/debug/pprof?debug=1")
+		require.NoError(t, err)
+		defer response.Body.Close()
+		require.Equal(t, http.StatusMovedPermanently, response.StatusCode)
+		require.Equal(t, "pprof/?debug=1", response.Header.Get("Location"))
+	})
+
 	t.Run("discovery keeps backend paths", func(t *testing.T) {
 		response, err := client.Get(serverURL + "/discovery")
 		require.NoError(t, err)
@@ -85,7 +94,58 @@ func TestDiagnosticProfilerRoutes(t *testing.T) {
 	})
 }
 
-func startDiagnosticAPIServer(t *testing.T, registerDefaultRoutes bool) string {
+// accessHeader admits a request whose X-Test-Access header names the access that the route requires.
+type accessHeader struct{}
+
+func (accessHeader) Require(access endpoint.Access) func(http.Handler) http.Handler {
+	return func(next http.Handler) http.Handler {
+		return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			if r.Header.Get("X-Test-Access") != string(access) {
+				w.WriteHeader(http.StatusForbidden)
+				return
+			}
+			next.ServeHTTP(w, r)
+		})
+	}
+}
+
+// Each route of the API listener names the access it requires. The probes are open to any caller.
+func TestAPIRoutesAccess(t *testing.T) {
+	serverURL := startDiagnosticAPIServer(t, true, accessHeader{})
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
+		return http.ErrUseLastResponse
+	}}
+
+	for path, required := range map[string]endpoint.Access{
+		"/healthz":         "",
+		"/readyz":          "",
+		"/":                endpoint.AccessDebug,
+		"/status/converge": endpoint.AccessDebug,
+		"/discovery":       endpoint.AccessDebug,
+		"/debug/pprof/":    endpoint.AccessDebug,
+		"/debug/pprof":     endpoint.AccessDebug,
+		"/metrics":         endpoint.AccessMetrics,
+		"/metrics/hooks":   endpoint.AccessMetrics,
+	} {
+		for _, access := range []endpoint.Access{"", endpoint.AccessDebug, endpoint.AccessMetrics} {
+			request, err := http.NewRequest(http.MethodGet, serverURL+path, nil)
+			require.NoError(t, err)
+			request.Header.Set("X-Test-Access", string(access))
+			response, err := client.Do(request)
+			require.NoError(t, err)
+			// A drained connection is reused, so no unused connection delays the shutdown.
+			_, err = io.Copy(io.Discard, response.Body)
+			require.NoError(t, err)
+			require.NoError(t, response.Body.Close())
+
+			admitted := required == "" || required == access
+			require.Equalf(t, !admitted, response.StatusCode == http.StatusForbidden,
+				"GET %s with access %q answered %d", path, access, response.StatusCode)
+		}
+	}
+}
+
+func startDiagnosticAPIServer(t *testing.T, registerDefaultRoutes bool, authorizer endpoint.Authorizer) string {
 	t.Helper()
 	t.Setenv("FLANT_KUBE_CLIENT_IN_MEMORY_DISCOVERY_CACHE", "true")
 	kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
@@ -122,6 +182,7 @@ current-context: diagnostic-test
 	if registerDefaultRoutes {
 		op.registerDefaultRoutes()
 	}
+	op.SetHTTPListeners(nil, authorizer)
 	op.StartAPIServer()
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
@@ -131,13 +192,13 @@ current-context: diagnostic-test
 
 	serverURL := "http://" + address
 	require.Eventually(t, func() bool {
-		response, err := http.Get(serverURL + "/discovery")
+		response, err := http.Get(serverURL + "/readyz")
 		if err != nil {
 			return false
 		}
 		defer response.Body.Close()
 		_, err = io.Copy(io.Discard, response.Body)
-		return err == nil && response.StatusCode == http.StatusOK
+		return err == nil
 	}, 5*time.Second, 10*time.Millisecond)
 	return serverURL
 }

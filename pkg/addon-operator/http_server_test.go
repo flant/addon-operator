@@ -3,7 +3,6 @@ package addon_operator
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -64,10 +63,10 @@ func TestLeaderReadinessFollowsRedirect(t *testing.T) {
 				})
 
 				server := httptest.NewUnstartedServer(mux)
-				probe := NewReadinessProbe()
+				probe := plainReadinessProbe
 				if scheme == "https" {
 					server.StartTLS()
-					probe = NewTLSReadinessProbe(serverRoots(server), "")
+					probe = tlsReadinessProbe
 				} else {
 					server.Start()
 				}
@@ -75,7 +74,7 @@ func TestLeaderReadinessFollowsRedirect(t *testing.T) {
 
 				host, port, err := net.SplitHostPort(server.Listener.Addr().String())
 				require.NoError(t, err)
-				err = probe.Check(t.Context(), host, port)
+				err = probe.check(t.Context(), host, port)
 				require.True(t, followed.Load())
 				if status == http.StatusOK {
 					require.NoError(t, err)
@@ -92,8 +91,8 @@ func TestLeaderReadinessBypassesProxy(t *testing.T) {
 	if os.Getenv("ADDON_TEST_LEADER_PROXY") == "1" {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		require.Error(t, NewReadinessProbe().Check(ctx, "leader.invalid", "4222"))
-		require.Error(t, NewTLSReadinessProbe(nil, "").Check(ctx, "leader.invalid", "4222"))
+		require.Error(t, plainReadinessProbe.check(ctx, "leader.invalid", "4222"))
+		require.Error(t, tlsReadinessProbe.check(ctx, "leader.invalid", "4222"))
 		return
 	}
 	var proxied atomic.Bool
@@ -123,32 +122,19 @@ func TestLeaderReadinessTLS(t *testing.T) {
 	t.Cleanup(server.Close)
 	_, port, err := net.SplitHostPort(server.Listener.Addr().String())
 	require.NoError(t, err)
-	// The leader is addressed by a name that its certificate does not list.
-	const host, certificateName = "localhost", "example.com"
+	// The leader is addressed by a name that its certificate does not list, and no root trusts the certificate.
+	const host = "localhost"
 	require.Error(t, server.Certificate().VerifyHostname(host))
-	require.NoError(t, server.Certificate().VerifyHostname(certificateName))
-	roots := serverRoots(server)
 
 	op := &AddonOperator{}
-	op.SetHTTPListeners(server.TLS, nil, nil)
-	require.Error(t, op.leaderReadinessProbe().Check(t.Context(), host, port), "the system roots must not trust the leader")
-	op.SetLeaderReadinessTLS(roots, certificateName)
-	require.NoError(t, op.leaderReadinessProbe().Check(t.Context(), host, port))
+	require.Error(t, op.leaderReadinessProbe().check(t.Context(), host, port), "a TLS listener does not answer plain HTTP")
+	op.SetHTTPListeners(server.TLS, nil)
+	require.NoError(t, op.leaderReadinessProbe().check(t.Context(), host, port))
 
-	require.Error(t, NewTLSReadinessProbe(roots, "").Check(t.Context(), host, port), "the certificate does not list the host")
-	require.Error(t, NewTLSReadinessProbe(roots, "other.invalid").Check(t.Context(), host, port))
-	require.Error(t, NewTLSReadinessProbe(x509.NewCertPool(), certificateName).Check(t.Context(), host, port))
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	require.Error(t, NewTLSReadinessProbe(roots, certificateName).Check(ctx, host, port))
+	require.Error(t, op.leaderReadinessProbe().check(ctx, host, port))
 	require.EqualValues(t, 1, requests.Load())
-}
-
-func serverRoots(server *httptest.Server) *x509.CertPool {
-	roots := x509.NewCertPool()
-	roots.AddCert(server.Certificate())
-
-	return roots
 }
 
 func TestReadinessWithoutLeader(t *testing.T) {

@@ -35,7 +35,7 @@ func (op *AddonOperator) bootstrap() error {
 	// Initialize the debug server for troubleshooting and monitoring
 	var err error
 
-	op.DebugServer, err = shell_operator.RunDefaultDebugServerWithTCPConfig(app.DebugUnixSocket, app.DebugHTTPServerAddr, op.Logger.Named("debug-server"), op.debugTCP)
+	op.DebugServer, err = shell_operator.RunDefaultDebugServerWithTCPConfig(app.DebugUnixSocket, app.DebugHTTPServerAddr, op.Logger.Named("debug-server"), op.tcp)
 	if err != nil {
 		log.Error("Fatal: start Debug server", log.Err(err))
 		return fmt.Errorf("start Debug server: %w", err)

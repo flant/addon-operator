@@ -3,10 +3,8 @@ package addon_operator
 import (
 	"context"
 	"crypto/tls"
-	"crypto/x509"
 	"fmt"
 	"log/slog"
-	"net/http"
 	"os"
 	"path/filepath"
 	"strings"
@@ -102,9 +100,8 @@ type AddonOperator struct {
 	// LeaderElector represents leaderelection client for HA mode
 	LeaderElector *leaderelection.LeaderElector
 
-	apiTCP      endpoint.TCPConfig
-	debugTCP    endpoint.TCPConfig
-	leaderProbe *ReadinessProbe
+	// tcp configures the API and debug TCP listeners.
+	tcp endpoint.TCPConfig
 
 	// CRDExtraLabels contains labels for processing CRD files
 	// like heritage=addon-operator
@@ -126,18 +123,10 @@ func WithLogger(logger *log.Logger) Option {
 	}
 }
 
-// SetHTTPListeners configures TLS and per-listener middleware for API and debug TCP traffic.
-// Call it before starting either listener. The Unix socket keeps its local handler.
-func (op *AddonOperator) SetHTTPListeners(serverTLS *tls.Config, wrapAPI, wrapDebug func(http.Handler) http.Handler) {
-	op.apiTCP = endpoint.TCPConfig{TLSConfig: serverTLS, Middleware: wrapAPI}
-	op.debugTCP = endpoint.TCPConfig{TLSConfig: serverTLS, Middleware: wrapDebug}
-}
-
-// SetLeaderReadinessTLS makes standby replicas probe the leader over HTTPS and verify its
-// certificate against roots and serverName. Use it with SetHTTPListeners when the serving
-// certificate comes from a private CA or does not list the replicas' own names.
-func (op *AddonOperator) SetLeaderReadinessTLS(roots *x509.CertPool, serverName string) {
-	op.leaderProbe = NewTLSReadinessProbe(roots, serverName)
+// SetHTTPListeners makes the API and debug TCP listeners serve TLS and check access to their protected routes.
+// Call it before starting either listener. The Unix socket of the debug server stays unprotected.
+func (op *AddonOperator) SetHTTPListeners(serverTLS *tls.Config, authorizer endpoint.Authorizer) {
+	op.tcp = endpoint.TCPConfig{TLSConfig: serverTLS, Authorizer: authorizer}
 }
 
 // WithConfig wires an externally-built *app.Config into the operator. This is
@@ -514,7 +503,7 @@ func (op *AddonOperator) Stop() {
 }
 
 func (op *AddonOperator) StartAPIServer() {
-	op.engine.APIServer.SetTCPConfig(op.apiTCP)
+	op.engine.APIServer.SetTCPConfig(op.tcp)
 	op.registerReadyzRoute()
 	// start http server with metrics
 	op.engine.APIServer.Start(op.ctx)
