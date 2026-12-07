@@ -90,10 +90,9 @@ type readinessProbe struct {
 }
 
 var (
-	plainReadinessProbe = readinessProbe{scheme: "http", client: &http.Client{Transport: &http.Transport{}}}
-	// The certificate of the replica is not verified: the public /readyz needs no proof of who serves it.
+	plainReadinessProbe         = readinessProbe{scheme: "http", client: &http.Client{Transport: &http.Transport{}}}
 	unverifiedTLSReadinessProbe = readinessProbe{scheme: "https", client: &http.Client{Transport: &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec
+		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // the public /readyz needs no proof of who serves it
 	}}}
 )
 
