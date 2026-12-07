@@ -128,7 +128,7 @@ func TestLeaderReadinessTLS(t *testing.T) {
 
 	op := &AddonOperator{}
 	require.Error(t, op.leaderReadinessProbe().check(t.Context(), host, port), "a TLS listener does not answer plain HTTP")
-	op.SetHTTPListeners(server.TLS, nil)
+	op.tcp = newTestListeners(t, server.TLS.Certificates[0])
 	require.NoError(t, op.leaderReadinessProbe().check(t.Context(), host, port))
 
 	ctx, cancel := context.WithCancel(t.Context())

@@ -2,7 +2,6 @@ package addon_operator
 
 import (
 	"context"
-	"crypto/tls"
 	"fmt"
 	"log/slog"
 	"os"
@@ -13,6 +12,8 @@ import (
 	"github.com/deckhouse/deckhouse/pkg/log"
 	metricsstorage "github.com/deckhouse/deckhouse/pkg/metrics-storage"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/leaderelection"
 
@@ -100,8 +101,8 @@ type AddonOperator struct {
 	// LeaderElector represents leaderelection client for HA mode
 	LeaderElector *leaderelection.LeaderElector
 
-	// tcp configures the API and debug TCP listeners.
-	tcp api.TCPConfig
+	// tcp serves the API and debug TCP listeners.
+	tcp *api.TCPListeners
 
 	// CRDExtraLabels contains labels for processing CRD files
 	// like heritage=addon-operator
@@ -123,10 +124,29 @@ func WithLogger(logger *log.Logger) Option {
 	}
 }
 
-// SetHTTPListeners makes the API and debug TCP listeners serve TLS and check access to their protected routes.
+// SetHTTPListeners makes the API and debug TCP listeners serve HTTPS and check access to their protected routes.
 // Call it before starting either listener. The Unix socket of the debug server stays unprotected.
-func (op *AddonOperator) SetHTTPListeners(serverTLS *tls.Config, authorizer api.Authorizer) {
-	op.tcp = api.TCPConfig{TLSConfig: serverTLS, Authorizer: authorizer}
+func (op *AddonOperator) SetHTTPListeners(cfg api.TCPConfig) error {
+	// Access reviews use their own client, so they do not spend the request budget of the operator.
+	reviewConfig := rest.CopyConfig(op.engine.KubeClient.RestConfig())
+	reviewConfig.RateLimiter = nil
+	reviewConfig.QPS = rest.DefaultQPS
+	reviewConfig.Burst = rest.DefaultBurst
+	reviewConfig.UserAgent = "addon-operator/api"
+
+	reviewClient, err := kubernetes.NewForConfig(reviewConfig)
+	if err != nil {
+		return fmt.Errorf("create review client: %w", err)
+	}
+
+	listeners, err := api.NewTCPListeners(cfg, reviewClient, op.MetricStorage, op.Logger)
+	if err != nil {
+		return fmt.Errorf("configure TCP listeners: %w", err)
+	}
+
+	op.tcp = listeners
+
+	return nil
 }
 
 // WithConfig wires an externally-built *app.Config into the operator. This is
@@ -503,7 +523,7 @@ func (op *AddonOperator) Stop() {
 }
 
 func (op *AddonOperator) StartAPIServer() {
-	op.engine.APIServer.SetTCPConfig(op.tcp)
+	op.engine.APIServer.SetTCPListeners(op.tcp)
 	op.registerReadyzRoute()
 	// start http server with metrics
 	op.engine.APIServer.Start(op.ctx)

@@ -75,7 +75,7 @@ func (op *AddonOperator) checkLeaderReadiness(ctx context.Context, w http.Respon
 
 // leaderReadinessProbe reaches the leader over the scheme of the API listener.
 func (op *AddonOperator) leaderReadinessProbe() readinessProbe {
-	if op.tcp.TLSConfig != nil {
+	if op.tcp.TLS() {
 		return unverifiedTLSReadinessProbe
 	}
 

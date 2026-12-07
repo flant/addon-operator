@@ -5,12 +5,12 @@ go 1.26.4
 require (
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc
 	github.com/deckhouse/deckhouse/pkg/log v0.2.1
-	github.com/deckhouse/deckhouse/pkg/metrics-storage v0.3.0
+	github.com/deckhouse/deckhouse/pkg/metrics-storage v0.4.0
 	github.com/deckhouse/module-sdk v0.14.0
 	github.com/dominikbraun/graph v0.23.0
 	github.com/ettle/strcase v0.2.0
 	github.com/flant/kube-client v1.10.0
-	github.com/flant/shell-operator v1.21.6-0.20261207120539-8a4937c06c5e
+	github.com/flant/shell-operator v1.21.6-0.20261207155626-d94d795915c0
 	github.com/go-chi/chi/v5 v5.3.0
 	github.com/go-openapi/loads v0.23.2
 	github.com/go-openapi/spec v0.22.1
@@ -30,10 +30,10 @@ require (
 	google.golang.org/protobuf v1.36.12-0.20260120151049-f2248ac996af
 	gopkg.in/yaml.v3 v3.0.1
 	helm.sh/helm/v3 v3.20.2
-	k8s.io/api v0.35.8
-	k8s.io/apimachinery v0.35.8
+	k8s.io/api v0.35.9
+	k8s.io/apimachinery v0.35.9
 	k8s.io/cli-runtime v0.35.8
-	k8s.io/client-go v0.35.8
+	k8s.io/client-go v0.35.9
 	k8s.io/kubectl v0.35.8
 	k8s.io/utils v0.0.0-20260507154919-ff6756f316d2
 	sigs.k8s.io/controller-runtime v0.23.3
@@ -42,6 +42,7 @@ require (
 )
 
 require (
+	github.com/deckhouse/deckhouse/pkg/kube-rbac-auth v0.2.0
 	github.com/go-openapi/swag/loading v0.26.0
 	github.com/werf/nelm/v2 v2.3.0
 )
