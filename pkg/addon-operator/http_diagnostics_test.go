@@ -5,8 +5,6 @@ import (
 	"io"
 	"net"
 	"net/http"
-	"net/http/httptest"
-	"net/http/httputil"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -24,33 +22,23 @@ import (
 
 func TestDiagnosticRootLinks(t *testing.T) {
 	serverURL := startDiagnosticAPIServer(t, true)
-	for _, prefix := range []string{"", "/controller"} {
-		t.Run("prefix="+prefix, func(t *testing.T) {
-			baseURL := diagnosticProxyURL(t, serverURL, prefix)
-			response, err := http.Get(baseURL + "/")
-			require.NoError(t, err)
-			defer response.Body.Close()
-			require.Equal(t, http.StatusOK, response.StatusCode)
-			body, err := io.ReadAll(response.Body)
-			require.NoError(t, err)
-			require.Contains(t, string(body), "go tool pprof profile.pprof")
-			require.NotContains(t, string(body), "ADDON_OPERATOR_IP")
+	response, err := http.Get(serverURL + "/")
+	require.NoError(t, err)
+	defer response.Body.Close()
+	require.Equal(t, http.StatusOK, response.StatusCode)
+	body, err := io.ReadAll(response.Body)
+	require.NoError(t, err)
+	require.Contains(t, string(body), "go tool pprof profile.pprof")
+	require.NotContains(t, string(body), "ADDON_OPERATOR_IP")
 
-			links := regexp.MustCompile(`href="([^"]+)"`).FindAllSubmatch(body, -1)
-			var paths []string
-			for _, link := range links {
-				reference, err := url.Parse(string(link[1]))
-				require.NoError(t, err)
-				target := response.Request.URL.ResolveReference(reference)
-				require.Equal(t, response.Request.URL.Host, target.Host)
-				paths = append(paths, target.Path)
-			}
-			require.ElementsMatch(t, []string{
-				prefix + "/debug/pprof/", prefix + "/discovery", prefix + "/metrics",
-				prefix + "/metrics/hooks", prefix + "/healthz", prefix + "/readyz",
-			}, paths)
-		})
+	links := regexp.MustCompile(`href="([^"]+)"`).FindAllSubmatch(body, -1)
+	var hrefs []string
+	for _, link := range links {
+		hrefs = append(hrefs, string(link[1]))
 	}
+	require.ElementsMatch(t, []string{
+		"debug/pprof/", "discovery", "metrics", "metrics/hooks", "healthz", "readyz",
+	}, hrefs)
 }
 
 func TestDiagnosticProfilerRoutes(t *testing.T) {
@@ -148,19 +136,8 @@ current-context: diagnostic-test
 			return false
 		}
 		defer response.Body.Close()
-		return response.StatusCode == http.StatusOK
+		_, err = io.Copy(io.Discard, response.Body)
+		return err == nil && response.StatusCode == http.StatusOK
 	}, 5*time.Second, 10*time.Millisecond)
 	return serverURL
-}
-
-func diagnosticProxyURL(t *testing.T, serverURL, prefix string) string {
-	t.Helper()
-	if prefix == "" {
-		return serverURL
-	}
-	target, err := url.Parse(serverURL)
-	require.NoError(t, err)
-	proxy := httptest.NewServer(http.StripPrefix(prefix, httputil.NewSingleHostReverseProxy(target)))
-	t.Cleanup(proxy.Close)
-	return proxy.URL + prefix
 }

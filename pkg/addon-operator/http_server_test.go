@@ -123,9 +123,6 @@ func TestLeaderReadinessTLS(t *testing.T) {
 	t.Cleanup(server.Close)
 	_, port, err := net.SplitHostPort(server.Listener.Addr().String())
 	require.NoError(t, err)
-	previousPort := app.ListenPort
-	app.ListenPort = port
-	t.Cleanup(func() { app.ListenPort = previousPort })
 	// The leader is addressed by a name that its certificate does not list.
 	const host, certificateName = "localhost", "example.com"
 	require.Error(t, server.Certificate().VerifyHostname(host))
@@ -134,9 +131,9 @@ func TestLeaderReadinessTLS(t *testing.T) {
 
 	op := &AddonOperator{}
 	op.SetHTTPListeners(server.TLS, nil, nil)
-	require.Error(t, op.probeLeaderReadiness(t.Context(), host), "the system roots must not trust the leader")
+	require.Error(t, op.leaderReadinessProbe().Check(t.Context(), host, port), "the system roots must not trust the leader")
 	op.SetLeaderReadinessTLS(roots, certificateName)
-	require.NoError(t, op.probeLeaderReadiness(t.Context(), host))
+	require.NoError(t, op.leaderReadinessProbe().Check(t.Context(), host, port))
 
 	require.Error(t, NewTLSReadinessProbe(roots, "").Check(t.Context(), host, port), "the certificate does not list the host")
 	require.Error(t, NewTLSReadinessProbe(roots, "other.invalid").Check(t.Context(), host, port))

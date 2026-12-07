@@ -63,17 +63,13 @@ func (op *AddonOperator) checkLeaderReadiness(ctx context.Context, w http.Respon
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
-	if err := op.probeLeaderReadiness(ctx, leader); err != nil {
+	if err := op.leaderReadinessProbe().Check(ctx, leader, app.ListenPort); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
 
 	w.WriteHeader(http.StatusOK)
 	_, _ = w.Write([]byte("HA mode is enabled and waiting for acquiring the lock.\n"))
-}
-
-func (op *AddonOperator) probeLeaderReadiness(ctx context.Context, leader string) error {
-	return op.leaderReadinessProbe().Check(ctx, leader, app.ListenPort)
 }
 
 // leaderReadinessProbe selects how a standby replica reaches the leader.
@@ -128,22 +124,18 @@ func NewTLSReadinessProbe(roots *x509.CertPool, serverName string) *ReadinessPro
 
 // Check probes the replica that listens on host and port.
 func (p *ReadinessProbe) Check(ctx context.Context, host, port string) error {
-	return probeLeader(ctx, host, port, p.scheme, p.client)
-}
-
-func probeLeader(ctx context.Context, leader, port, scheme string, client *http.Client) error {
-	if strings.HasPrefix(leader, "[") && strings.HasSuffix(leader, "]") {
-		leader = leader[1 : len(leader)-1]
+	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
+		host = host[1 : len(host)-1]
 	}
 
-	target := url.URL{Scheme: scheme, Host: net.JoinHostPort(leader, port), Path: "/readyz"}
+	target := url.URL{Scheme: p.scheme, Host: net.JoinHostPort(host, port), Path: "/readyz"}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
 		return errors.New("HA mode is enabled but couldn't craft a request to the leader")
 	}
 
-	resp, err := client.Do(req)
+	resp, err := p.client.Do(req)
 	if err != nil {
 		return errors.New("HA mode is enabled but couldn't send a request to the leader")
 	}
