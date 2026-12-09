@@ -10,7 +10,7 @@ require (
 	github.com/dominikbraun/graph v0.23.0
 	github.com/ettle/strcase v0.2.0
 	github.com/flant/kube-client v1.10.0
-	github.com/flant/shell-operator v1.21.6-0.20261207155626-d94d795915c0
+	github.com/flant/shell-operator v1.21.6-0.20261209070849-5967b36767ba
 	github.com/go-chi/chi/v5 v5.3.0
 	github.com/go-openapi/loads v0.23.2
 	github.com/go-openapi/spec v0.22.1
@@ -42,7 +42,7 @@ require (
 )
 
 require (
-	github.com/deckhouse/deckhouse/pkg/kube-rbac-auth v0.2.0
+	github.com/deckhouse/deckhouse/pkg/kube-rbac-auth v0.3.0
 	github.com/go-openapi/swag/loading v0.26.0
 	github.com/werf/nelm/v2 v2.3.0
 )

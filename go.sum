@@ -84,8 +84,8 @@ github.com/davecgh/go-spew v1.1.0/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSs
 github.com/davecgh/go-spew v1.1.1/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
 github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc h1:U9qPSI2PIWSS1VwoXQT9A3Wy9MM3WgvqSxFWenqJduM=
 github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc/go.mod h1:J7Y8YcW2NihsgmVo/mv3lAwl/skON4iLHjSsI+c5H38=
-github.com/deckhouse/deckhouse/pkg/kube-rbac-auth v0.2.0 h1:4tnBI2DOCh5zJF0xV7quEGNIgPQqbKgmpGmO5g2S3uI=
-github.com/deckhouse/deckhouse/pkg/kube-rbac-auth v0.2.0/go.mod h1:SMOQyXj3pMcAMUlqVL6pCiuRuIavRtFkq3+q7HBhH88=
+github.com/deckhouse/deckhouse/pkg/kube-rbac-auth v0.3.0 h1:x9DS3Cpxx6MRzPTfmQ+6DsRMwpJwQKhczhcqJ2a++oU=
+github.com/deckhouse/deckhouse/pkg/kube-rbac-auth v0.3.0/go.mod h1:SMOQyXj3pMcAMUlqVL6pCiuRuIavRtFkq3+q7HBhH88=
 github.com/deckhouse/deckhouse/pkg/log v0.2.1 h1:7SSD+QJPnziAO3l8ycgRwN5wlQeC312Tf7f2Wa/hWDg=
 github.com/deckhouse/deckhouse/pkg/log v0.2.1/go.mod h1:pbAxTSDcPmwyl3wwKDcEB3qdxHnRxqTV+J0K+sha8bw=
 github.com/deckhouse/deckhouse/pkg/metrics-storage v0.4.0 h1:Ot0Gr6ztPug72iDa5xGxfnvJATCvj0aPUBqgA2bUrMc=
@@ -135,8 +135,8 @@ github.com/felixge/httpsnoop v1.0.4 h1:NFTV2Zj1bL4mc9sqWACXbQFVBBg2W3GPvqp8/ESS2
 github.com/felixge/httpsnoop v1.0.4/go.mod h1:m8KPJKqk1gH5J9DgRY2ASl2lWCfGKXixSwevea8zH2U=
 github.com/flant/kube-client v1.10.0 h1:PcS+44RhssIL2t2XrZ+Qxq8u3lMgVxfMbHl+O5a9sPM=
 github.com/flant/kube-client v1.10.0/go.mod h1:KOaTG+1iLMIGToSczxtzbACBDVdWPK5UqMqyWjd0nsQ=
-github.com/flant/shell-operator v1.21.6-0.20261207155626-d94d795915c0 h1:PQu1/IRIErHoUavzFV7XKMQ41uZGk6HKz9DogwChhtw=
-github.com/flant/shell-operator v1.21.6-0.20261207155626-d94d795915c0/go.mod h1:+P8LnAm9kNxCnwDXgtqbfsM/2Fvp61UNWYH+Mx0FGvs=
+github.com/flant/shell-operator v1.21.6-0.20261209070849-5967b36767ba h1:jkjYtD1bbDFTp3XzmiNTuI4X3aJQjSKEDdcK85Gw4WU=
+github.com/flant/shell-operator v1.21.6-0.20261209070849-5967b36767ba/go.mod h1:6j4o1LbobibiD9P27Y67tXbGpZS6dJ2b7C1JQN92khM=
 github.com/flopp/go-findfont v0.1.0 h1:lPn0BymDUtJo+ZkV01VS3661HL6F4qFlkhcJN55u6mU=
 github.com/flopp/go-findfont v0.1.0/go.mod h1:wKKxRDjD024Rh7VMwoU90i6ikQRCr+JTHB5n4Ejkqvw=
 github.com/fluxcd/cli-utils v0.37.2-flux.1 h1:tQ588ghtRN+E+kHq415FddfqA9v4brn/1WWgrP6rQR0=
