@@ -11,6 +11,7 @@ import (
 
 	"github.com/deckhouse/deckhouse/pkg/log"
 	metricsstorage "github.com/deckhouse/deckhouse/pkg/metrics-storage"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -101,8 +102,8 @@ type AddonOperator struct {
 	// LeaderElector represents leaderelection client for HA mode
 	LeaderElector *leaderelection.LeaderElector
 
-	// tcp serves the API and debug TCP listeners.
-	tcp *api.TCPListeners
+	// The debug listener starts when the operator assumes leadership.
+	debugProtection *api.Protection
 
 	// CRDExtraLabels contains labels for processing CRD files
 	// like heritage=addon-operator
@@ -122,31 +123,6 @@ func WithLogger(logger *log.Logger) Option {
 	return func(operator *AddonOperator) {
 		operator.Logger = logger
 	}
-}
-
-// SetHTTPListeners makes the API and debug TCP listeners serve HTTPS and check access to their protected routes.
-// Call it before starting either listener. The Unix socket of the debug server stays unprotected.
-func (op *AddonOperator) SetHTTPListeners(cfg api.TCPConfig) error {
-	// Access reviews use their own client, so they do not spend the request budget of the operator.
-	reviewConfig := rest.CopyConfig(op.engine.KubeClient.RestConfig())
-	reviewConfig.RateLimiter = nil
-	reviewConfig.QPS = rest.DefaultQPS
-	reviewConfig.Burst = rest.DefaultBurst
-	reviewConfig.UserAgent = "addon-operator/api"
-
-	reviewClient, err := kubernetes.NewForConfig(reviewConfig)
-	if err != nil {
-		return fmt.Errorf("create review client: %w", err)
-	}
-
-	listeners, err := api.NewTCPListeners(cfg, reviewClient, op.MetricStorage, op.Logger)
-	if err != nil {
-		return fmt.Errorf("configure TCP listeners: %w", err)
-	}
-
-	op.tcp = listeners
-
-	return nil
 }
 
 // WithConfig wires an externally-built *app.Config into the operator. This is
@@ -522,11 +498,38 @@ func (op *AddonOperator) Stop() {
 	}
 }
 
+// StartAPIServer serves the operator API over plain HTTP.
 func (op *AddonOperator) StartAPIServer() {
-	op.engine.APIServer.SetTCPListeners(op.tcp)
-	op.registerReadyzRoute()
-	// start http server with metrics
+	op.debugProtection = nil
+	op.registerAPIRoutes(corev1.URISchemeHTTP)
 	op.engine.APIServer.Start(op.ctx)
+}
+
+// StartProtectedAPIServer serves the API over HTTPS and shares its RBAC policy with the debug listener.
+func (op *AddonOperator) StartProtectedAPIServer(cfg api.ProtectionConfig) error {
+	// Access reviews use their own client, so they do not spend the request budget of the operator.
+	reviewConfig := rest.CopyConfig(op.engine.KubeClient.RestConfig())
+	reviewConfig.RateLimiter = nil
+	reviewConfig.QPS = rest.DefaultQPS
+	reviewConfig.Burst = rest.DefaultBurst
+	reviewConfig.UserAgent = "addon-operator/api"
+
+	reviewClient, err := kubernetes.NewForConfig(reviewConfig)
+	if err != nil {
+		return fmt.Errorf("create review client: %w", err)
+	}
+
+	protection, err := api.NewProtection(cfg, reviewClient, op.MetricStorage, op.Logger)
+	if err != nil {
+		return fmt.Errorf("configure protected API: %w", err)
+	}
+
+	op.registerAPIRoutes(corev1.URISchemeHTTPS)
+	if err := op.engine.APIServer.StartProtected(op.ctx, protection); err != nil {
+		return err
+	}
+	op.debugProtection = protection
+	return nil
 }
 
 // KubeClient returns default common kubernetes client initialized by shell-operator
@@ -643,8 +646,8 @@ func (op *AddonOperator) BootstrapMainQueue(tqs *queue.TaskQueueSet) {
 
 	// Prepopulate main queue with 'onStartup' and 'enable kubernetes bindings' tasks for
 	// global hooks and add a task to discover modules state.
-	tqs.WithMainName("main")
-	tqs.NewNamedQueue("main", op.TaskService.Handle,
+	tqs.WithMainName(queue.MainQueueName)
+	tqs.NewNamedQueue(queue.MainQueueName, op.TaskService.Handle,
 		queue.WithCompactionCallback(queueutils.CompactionCallback(op.ModuleManager, op.Logger)),
 		queue.WithCompactableTypes(queueutils.MergeTasks...),
 		queue.WithLogger(op.Logger.With(pkg.LogKeyOperatorComponent, "mainQueue")),

@@ -35,7 +35,12 @@ func (op *AddonOperator) bootstrap() error {
 	// Initialize the debug server for troubleshooting and monitoring
 	var err error
 
-	op.DebugServer, err = shell_operator.RunDefaultDebugServerWithTCPListeners(app.DebugUnixSocket, app.DebugHTTPServerAddr, op.Logger.Named("debug-server"), op.tcp)
+	logger := op.Logger.Named("debug-server")
+	if op.debugProtection != nil {
+		op.DebugServer, err = shell_operator.RunProtectedDebugServer(app.DebugUnixSocket, app.DebugHTTPServerAddr, logger, op.debugProtection)
+	} else {
+		op.DebugServer, err = shell_operator.RunDefaultDebugServer(app.DebugUnixSocket, app.DebugHTTPServerAddr, logger)
+	}
 	if err != nil {
 		log.Error("Fatal: start Debug server", log.Err(err))
 		return fmt.Errorf("start Debug server: %w", err)
@@ -68,9 +73,6 @@ func (op *AddonOperator) bootstrap() error {
 // Assemble initializes and connects components of the AddonOperator.
 // It sets up debugging http endpoints, starts netrics services, and initializes the module manager.
 func (op *AddonOperator) Assemble(debugServer *debug.Server) error {
-	// Register default HTTP routes for the operator
-	op.registerDefaultRoutes()
-
 	// Start the admission server if enabled in application configuration
 	if app.AdmissionServerEnabled {
 		op.AdmissionServer.start(op.ctx)

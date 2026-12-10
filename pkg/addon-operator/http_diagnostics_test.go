@@ -4,6 +4,7 @@ import (
 	"context"
 	"crypto/tls"
 	"crypto/x509"
+	"encoding/json"
 	"encoding/pem"
 	"io"
 	"net"
@@ -22,9 +23,8 @@ import (
 	"github.com/stretchr/testify/require"
 	authenticationv1 "k8s.io/api/authentication/v1"
 	authorizationv1 "k8s.io/api/authorization/v1"
-	"k8s.io/apimachinery/pkg/runtime"
-	"k8s.io/client-go/kubernetes/fake"
-	k8stesting "k8s.io/client-go/testing"
+	"k8s.io/client-go/rest"
+	"k8s.io/client-go/tools/leaderelection"
 
 	"github.com/flant/addon-operator/pkg/addon-operator/converge"
 	"github.com/flant/shell-operator/pkg/api"
@@ -32,7 +32,7 @@ import (
 )
 
 func TestDiagnosticRootLinks(t *testing.T) {
-	serverURL := startDiagnosticAPIServer(t, true, nil)
+	serverURL := startDiagnosticAPIServer(t, nil, nil)
 	response, err := http.Get(serverURL + "/")
 	require.NoError(t, err)
 	defer response.Body.Close()
@@ -52,9 +52,19 @@ func TestDiagnosticRootLinks(t *testing.T) {
 	}, hrefs)
 }
 
+func TestConvergeStatusBeforeStartup(t *testing.T) {
+	serverURL := startDiagnosticAPIServer(t, nil, nil)
+	response, err := http.Get(serverURL + "/status/converge")
+	require.NoError(t, err)
+	defer response.Body.Close()
+	require.Equal(t, http.StatusOK, response.StatusCode)
+	body, err := io.ReadAll(response.Body)
+	require.NoError(t, err)
+	require.Equal(t, "STARTUP_CONVERGE_NOT_STARTED\n", string(body))
+}
+
 func TestDiagnosticProfilerRoutes(t *testing.T) {
-	// Standby replicas start the API server without the leader-only default routes.
-	serverURL := startDiagnosticAPIServer(t, false, nil)
+	serverURL := startDiagnosticAPIServer(t, nil, nil)
 	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}
@@ -99,13 +109,14 @@ func TestDiagnosticProfilerRoutes(t *testing.T) {
 		require.Equal(t, http.StatusOK, response.StatusCode)
 		body, err := io.ReadAll(response.Body)
 		require.NoError(t, err)
-		require.Contains(t, string(body), "GET /metrics\n")
+		for _, path := range []string{"/", "/healthz", "/status/converge", "/metrics"} {
+			require.Contains(t, string(body), "GET "+path+"\n")
+		}
 		require.Contains(t, string(body), "GET /debug/pprof/*\n")
 	})
 }
 
-// newTestListeners serves the certificate. A bearer token that names an access holds that access.
-func newTestListeners(t *testing.T, cert tls.Certificate) *api.TCPListeners {
+func testProtectionConfig(t *testing.T, cert tls.Certificate) api.ProtectionConfig {
 	t.Helper()
 	dir := t.TempDir()
 	certFile, keyFile := filepath.Join(dir, "tls.crt"), filepath.Join(dir, "tls.key")
@@ -114,41 +125,43 @@ func newTestListeners(t *testing.T, cert tls.Certificate) *api.TCPListeners {
 	require.NoError(t, os.WriteFile(certFile, pem.EncodeToMemory(&pem.Block{Type: "CERTIFICATE", Bytes: cert.Certificate[0]}), 0o600))
 	require.NoError(t, os.WriteFile(keyFile, pem.EncodeToMemory(&pem.Block{Type: "PRIVATE KEY", Bytes: key}), 0o600))
 
-	resources := map[api.Access]auth.ResourceAttributes{
-		api.AccessDebug:   {Namespace: "operator", Resource: "deployments", Subresource: "debug"},
-		api.AccessMetrics: {Namespace: "operator", Resource: "deployments", Subresource: "metrics"},
+	return api.ProtectionConfig{
+		CertFile: certFile, KeyFile: keyFile,
+		Debug:   auth.ResourceAttributes{Namespace: "operator", Resource: "deployments", Subresource: "debug"},
+		Metrics: auth.ResourceAttributes{Namespace: "operator", Resource: "deployments", Subresource: "metrics"},
 	}
-	client := fake.NewClientset()
-	client.PrependReactor("create", "tokenreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		review := action.(k8stesting.CreateAction).GetObject().(*authenticationv1.TokenReview).DeepCopy()
-		_, known := resources[api.Access(review.Spec.Token)]
-		review.Status.Authenticated = known
+}
+
+// A test token names the single subresource its holder may access.
+func reviewServer(t *testing.T) *httptest.Server {
+	t.Helper()
+	mux := http.NewServeMux()
+	mux.HandleFunc("POST /apis/authentication.k8s.io/v1/tokenreviews", func(w http.ResponseWriter, r *http.Request) {
+		var review authenticationv1.TokenReview
+		if err := json.NewDecoder(r.Body).Decode(&review); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		review.Status.Authenticated = review.Spec.Token == "debug" || review.Spec.Token == "metrics"
 		review.Status.User.Username = review.Spec.Token
-
-		return true, review, nil
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(review)
 	})
-	client.PrependReactor("create", "subjectaccessreviews", func(action k8stesting.Action) (bool, runtime.Object, error) {
-		review := action.(k8stesting.CreateAction).GetObject().(*authorizationv1.SubjectAccessReview).DeepCopy()
-		granted := resources[api.Access(review.Spec.User)]
-		review.Status.Allowed = review.Spec.ResourceAttributes.Subresource == granted.Subresource
-
-		return true, review, nil
+	mux.HandleFunc("POST /apis/authorization.k8s.io/v1/subjectaccessreviews", func(w http.ResponseWriter, r *http.Request) {
+		var review authorizationv1.SubjectAccessReview
+		if err := json.NewDecoder(r.Body).Decode(&review); err != nil {
+			t.Error(err)
+			w.WriteHeader(http.StatusBadRequest)
+			return
+		}
+		review.Status.Allowed = review.Spec.ResourceAttributes.Subresource == review.Spec.User
+		w.Header().Set("Content-Type", "application/json")
+		_ = json.NewEncoder(w).Encode(review)
 	})
-
-	listeners, err := api.NewTCPListeners(
-		api.TCPConfig{
-			CertFile: certFile,
-			KeyFile:  keyFile,
-			Debug:    resources[api.AccessDebug],
-			Metrics:  resources[api.AccessMetrics],
-		},
-		client,
-		metricsstorage.NewMetricStorage(metricsstorage.WithNewRegistry()),
-		log.NewNop(),
-	)
-	require.NoError(t, err)
-
-	return listeners
+	server := httptest.NewServer(mux)
+	t.Cleanup(server.Close)
+	return server
 }
 
 // Each route of the API listener names the access it requires. The probes are open to any caller.
@@ -156,8 +169,10 @@ func TestAPIRoutesAccess(t *testing.T) {
 	// The fixture lends its certificate to the listener and its trust to the client.
 	fixture := httptest.NewTLSServer(http.NotFoundHandler())
 	t.Cleanup(fixture.Close)
-	serverURL := startDiagnosticAPIServer(t, true, newTestListeners(t, fixture.TLS.Certificates[0]))
+	cfg := testProtectionConfig(t, fixture.TLS.Certificates[0])
+	serverURL := startDiagnosticAPIServer(t, &cfg, nil)
 	client := fixture.Client()
+	t.Cleanup(client.CloseIdleConnections)
 	client.CheckRedirect = func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}
@@ -186,23 +201,27 @@ func TestAPIRoutesAccess(t *testing.T) {
 			require.NoError(t, err)
 			require.NoError(t, response.Body.Close())
 
-			admitted := required == "" || required == access
-			rejection := http.StatusForbidden
-			if access == "" {
-				rejection = http.StatusUnauthorized
+			want := http.StatusOK
+			switch {
+			case required != "" && access == "":
+				want = http.StatusUnauthorized
+			case required != "" && required != access:
+				want = http.StatusForbidden
+			case path == "/readyz":
+				want = http.StatusInternalServerError // No startup converge yet.
+			case path == "/debug/pprof":
+				want = http.StatusMovedPermanently
 			}
-			require.Equalf(t, !admitted, response.StatusCode == rejection,
-				"GET %s with access %q answered %d", path, access, response.StatusCode)
+			require.Equalf(t, want, response.StatusCode, "GET %s with access %q", path, access)
 		}
 	}
 }
 
-// startDiagnosticAPIServer serves plain HTTP without listeners and HTTPS with them.
-func startDiagnosticAPIServer(t *testing.T, registerDefaultRoutes bool, listeners *api.TCPListeners) string {
+func startDiagnosticAPIServer(t *testing.T, cfg *api.ProtectionConfig, elector *leaderelection.LeaderElector) string {
 	t.Helper()
 	t.Setenv("FLANT_KUBE_CLIENT_IN_MEMORY_DISCOVERY_CACHE", "true")
 	kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
-	// Client initialization needs a config, but these HTTP routes make no Kubernetes requests.
+	// Operator assembly needs a kubeconfig before the test supplies its review server.
 	require.NoError(t, os.WriteFile(kubeconfig, []byte(`apiVersion: v1
 kind: Config
 clusters:
@@ -231,12 +250,22 @@ current-context: diagnostic-test
 	)
 	kubeConfig := shell_operator.KubeClientConfig{Config: kubeconfig}
 	require.NoError(t, engine.AssembleCommonOperator("127.0.0.1", port, nil, kubeConfig, kubeConfig))
-	op := &AddonOperator{ctx: ctx, engine: engine, ConvergeState: converge.NewConvergeState()}
-	if registerDefaultRoutes {
-		op.registerDefaultRoutes()
+	op := &AddonOperator{
+		ctx: ctx, engine: engine, LeaderElector: elector,
+		ConvergeState: converge.NewConvergeState(), MetricStorage: engine.MetricStorage, Logger: log.NewNop(),
 	}
-	op.tcp = listeners
-	op.StartAPIServer()
+	scheme := "http"
+	if cfg == nil {
+		op.StartAPIServer()
+	} else {
+		reviews := rest.CopyConfig(engine.KubeClient.RestConfig())
+		reviews.Host = reviewServer(t).URL
+		reviews.ContentType = "application/json"
+		reviews.AcceptContentTypes = "application/json"
+		engine.KubeClient.WithRestConfig(reviews)
+		require.NoError(t, op.StartProtectedAPIServer(*cfg))
+		scheme = "https"
+	}
 	t.Cleanup(func() {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
@@ -250,8 +279,5 @@ current-context: diagnostic-test
 		}
 		return conn.Close() == nil
 	}, 5*time.Second, 10*time.Millisecond)
-	if listeners.TLS() {
-		return "https://" + address
-	}
-	return "http://" + address
+	return scheme + "://" + address
 }

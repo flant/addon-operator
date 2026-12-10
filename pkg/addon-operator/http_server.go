@@ -12,34 +12,37 @@ import (
 	"strings"
 	"time"
 
+	corev1 "k8s.io/api/core/v1"
+
 	"github.com/flant/addon-operator/pkg/addon-operator/converge"
 	"github.com/flant/addon-operator/pkg/app"
 	"github.com/flant/shell-operator/pkg/api"
+	"github.com/flant/shell-operator/pkg/task/queue"
 )
 
-// registerReadyzRoute registers a readiness endpoint for the AddonOperator.
-// The probe stays unprotected: kubelet sends no token.
-func (op *AddonOperator) registerReadyzRoute() {
-	op.engine.APIServer.RegisterRoute(http.MethodGet, "/readyz", op.handleReadinessCheck)
+func (op *AddonOperator) registerAPIRoutes(apiScheme corev1.URIScheme) {
+	leaderProbe := httpLeaderProbe
+	if apiScheme == corev1.URISchemeHTTPS {
+		leaderProbe = httpsLeaderProbe
+	}
+
+	server := op.engine.APIServer
+	server.RegisterRoute(http.MethodGet, "/readyz", func(w http.ResponseWriter, r *http.Request) {
+		op.handleReadinessCheck(w, r, leaderProbe)
+	})
+
+	server.RegisterRoute(http.MethodGet, "/healthz", op.handleHealthCheck)
+	server.RegisterProtectedRoute(api.AccessDebug, http.MethodGet, "/", op.handleRootPage)
+	server.RegisterProtectedRoute(api.AccessDebug, http.MethodGet, "/status/converge", op.handleConvergeStatus)
 }
 
 // handleReadinessCheck responds with the readiness state of the operator
-func (op *AddonOperator) handleReadinessCheck(w http.ResponseWriter, req *http.Request) {
-	if op.LeaderElector == nil {
-		// Standard mode (no HA)
+func (op *AddonOperator) handleReadinessCheck(w http.ResponseWriter, req *http.Request, leaderProbe leaderReadinessProbe) {
+	if op.LeaderElector == nil || op.LeaderElector.IsLeader() {
 		op.reportStartupConvergeStatus(w)
 		return
 	}
-
-	// Handle HA mode
-	if op.LeaderElector.IsLeader() {
-		// This instance is the leader - check its own readiness
-		op.reportStartupConvergeStatus(w)
-		return
-	}
-
-	// This instance is not the leader - check the leader's status
-	op.checkLeaderReadiness(req.Context(), w)
+	op.checkLeaderReadiness(req.Context(), w, leaderProbe)
 }
 
 // reportStartupConvergeStatus writes the convergence status to the response
@@ -54,7 +57,7 @@ func (op *AddonOperator) reportStartupConvergeStatus(w http.ResponseWriter) {
 }
 
 // checkLeaderReadiness queries the leader instance to determine overall readiness.
-func (op *AddonOperator) checkLeaderReadiness(ctx context.Context, w http.ResponseWriter) {
+func (op *AddonOperator) checkLeaderReadiness(ctx context.Context, w http.ResponseWriter, leaderProbe leaderReadinessProbe) {
 	leader := op.LeaderElector.GetLeader()
 	if leader == "" {
 		http.Error(w, "HA mode is enabled but no leader is elected", http.StatusInternalServerError)
@@ -64,7 +67,7 @@ func (op *AddonOperator) checkLeaderReadiness(ctx context.Context, w http.Respon
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
-	if err := op.leaderReadinessProbe().check(ctx, leader, app.ListenPort); err != nil {
+	if err := leaderProbe.check(ctx, leader, app.ListenPort); err != nil {
 		http.Error(w, err.Error(), http.StatusInternalServerError)
 		return
 	}
@@ -73,31 +76,22 @@ func (op *AddonOperator) checkLeaderReadiness(ctx context.Context, w http.Respon
 	_, _ = w.Write([]byte("HA mode is enabled and waiting for acquiring the lock.\n"))
 }
 
-// leaderReadinessProbe reaches the leader over the scheme of the API listener.
-func (op *AddonOperator) leaderReadinessProbe() readinessProbe {
-	if op.tcp.TLS() {
-		return unverifiedTLSReadinessProbe
-	}
-
-	return plainReadinessProbe
-}
-
-// readinessProbe sends an anonymous GET /readyz to an operator replica.
+// leaderReadinessProbe sends an anonymous GET /readyz to an operator replica.
 // It bypasses proxies, follows redirects and requires a final HTTP 200.
-type readinessProbe struct {
+type leaderReadinessProbe struct {
 	scheme string
 	client *http.Client
 }
 
 var (
-	plainReadinessProbe         = readinessProbe{scheme: "http", client: &http.Client{Transport: &http.Transport{}}}
-	unverifiedTLSReadinessProbe = readinessProbe{scheme: "https", client: &http.Client{Transport: &http.Transport{
+	httpLeaderProbe  = leaderReadinessProbe{scheme: "http", client: &http.Client{Transport: &http.Transport{}}}
+	httpsLeaderProbe = leaderReadinessProbe{scheme: "https", client: &http.Client{Transport: &http.Transport{
 		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // the public /readyz needs no proof of who serves it
 	}}}
 )
 
 // check probes the replica that listens on host and port.
-func (p readinessProbe) check(ctx context.Context, host, port string) error {
+func (p leaderReadinessProbe) check(ctx context.Context, host, port string) error {
 	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
 		host = host[1 : len(host)-1]
 	}
@@ -120,18 +114,6 @@ func (p readinessProbe) check(ctx context.Context, host, port string) error {
 	}
 
 	return nil
-}
-
-// registerDefaultRoutes sets up the standard HTTP endpoints for the AddonOperator
-func (op *AddonOperator) registerDefaultRoutes() {
-	apiServer := op.engine.APIServer
-
-	// The health probe stays unprotected: kubelet sends no token.
-	apiServer.RegisterRoute(http.MethodGet, "/healthz", op.handleHealthCheck)
-
-	// The HTML overview page and the converge status require debug access.
-	apiServer.RegisterProtectedRoute(api.AccessDebug, http.MethodGet, "/", op.handleRootPage)
-	apiServer.RegisterProtectedRoute(api.AccessDebug, http.MethodGet, "/status/converge", op.handleConvergeStatus)
 }
 
 // handleRootPage serves the main HTML page with links to all available endpoints
@@ -161,7 +143,7 @@ func (op *AddonOperator) handleHealthCheck(writer http.ResponseWriter, _ *http.R
 
 // handleConvergeStatus reports the current convergence state
 func (op *AddonOperator) handleConvergeStatus(writer http.ResponseWriter, request *http.Request) {
-	convergeTasks := ConvergeTasksInQueue(op.engine.TaskQueues.GetMain())
+	convergeTasks := ConvergeTasksInQueue(op.engine.TaskQueues.GetByName(queue.MainQueueName))
 
 	if request.URL.Query().Get("output") == "json" {
 		writer.Header().Set("Content-Type", "application/json")

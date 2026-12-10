@@ -3,6 +3,7 @@ package addon_operator
 import (
 	"context"
 	"crypto/tls"
+	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -35,15 +36,18 @@ func TestReadinessLeaderCheck(t *testing.T) {
 				}
 				w.WriteHeader(status)
 			})
-			op := &AddonOperator{LeaderElector: readinessElector(t, "standby", leader), Logger: log.NewNop()}
-			response := httptest.NewRecorder()
-			op.handleReadinessCheck(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+			serverURL := startDiagnosticAPIServer(t, nil, readinessElector(t, "standby", leader))
+			response, err := http.Get(serverURL + "/readyz")
+			require.NoError(t, err)
+			defer response.Body.Close()
+			body, err := io.ReadAll(response.Body)
+			require.NoError(t, err)
 			if status == http.StatusOK {
-				require.Equal(t, http.StatusOK, response.Code)
-				require.Equal(t, "HA mode is enabled and waiting for acquiring the lock.\n", response.Body.String())
+				require.Equal(t, http.StatusOK, response.StatusCode)
+				require.Equal(t, "HA mode is enabled and waiting for acquiring the lock.\n", string(body))
 			} else {
-				require.Equal(t, http.StatusInternalServerError, response.Code)
-				require.Equal(t, "HA mode is enabled but the leader's status response code isn't OK\n", response.Body.String())
+				require.Equal(t, http.StatusInternalServerError, response.StatusCode)
+				require.Equal(t, "HA mode is enabled but the leader's status response code isn't OK\n", string(body))
 			}
 			require.EqualValues(t, 1, requests.Load())
 		})
@@ -63,10 +67,10 @@ func TestLeaderReadinessFollowsRedirect(t *testing.T) {
 				})
 
 				server := httptest.NewUnstartedServer(mux)
-				probe := plainReadinessProbe
+				probe := httpLeaderProbe
 				if scheme == "https" {
 					server.StartTLS()
-					probe = unverifiedTLSReadinessProbe
+					probe = httpsLeaderProbe
 				} else {
 					server.Start()
 				}
@@ -91,8 +95,8 @@ func TestLeaderReadinessBypassesProxy(t *testing.T) {
 	if os.Getenv("ADDON_TEST_LEADER_PROXY") == "1" {
 		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
 		defer cancel()
-		require.Error(t, plainReadinessProbe.check(ctx, "leader.invalid", "4222"))
-		require.Error(t, unverifiedTLSReadinessProbe.check(ctx, "leader.invalid", "4222"))
+		require.Error(t, httpLeaderProbe.check(ctx, "leader.invalid", "4222"))
+		require.Error(t, httpsLeaderProbe.check(ctx, "leader.invalid", "4222"))
 		return
 	}
 	var proxied atomic.Bool
@@ -126,21 +130,29 @@ func TestLeaderReadinessTLS(t *testing.T) {
 	const host = "localhost"
 	require.Error(t, server.Certificate().VerifyHostname(host))
 
-	op := &AddonOperator{}
-	require.Error(t, op.leaderReadinessProbe().check(t.Context(), host, port), "a TLS listener does not answer plain HTTP")
-	op.tcp = newTestListeners(t, server.TLS.Certificates[0])
-	require.NoError(t, op.leaderReadinessProbe().check(t.Context(), host, port))
+	require.Error(t, httpLeaderProbe.check(t.Context(), host, port), "a TLS listener does not answer plain HTTP")
+	setReadinessPort(t, port)
+	cfg := testProtectionConfig(t, server.TLS.Certificates[0])
+	serverURL := startDiagnosticAPIServer(t, &cfg, readinessElector(t, "standby", host))
+	client := server.Client()
+	t.Cleanup(client.CloseIdleConnections)
+	response, err := client.Get(serverURL + "/readyz")
+	require.NoError(t, err)
+	defer response.Body.Close()
+	_, err = io.Copy(io.Discard, response.Body)
+	require.NoError(t, err)
+	require.Equal(t, http.StatusOK, response.StatusCode)
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	require.Error(t, op.leaderReadinessProbe().check(ctx, host, port))
+	require.Error(t, httpsLeaderProbe.check(ctx, host, port))
 	require.EqualValues(t, 1, requests.Load())
 }
 
 func TestReadinessWithoutLeader(t *testing.T) {
 	op := &AddonOperator{LeaderElector: readinessElector(t, "standby", ""), Logger: log.NewNop()}
 	response := httptest.NewRecorder()
-	op.handleReadinessCheck(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+	op.handleReadinessCheck(response, httptest.NewRequest(http.MethodGet, "/readyz", nil), httpLeaderProbe)
 	require.Equal(t, http.StatusInternalServerError, response.Code)
 	require.Equal(t, "HA mode is enabled but no leader is elected\n", response.Body.String())
 }
@@ -155,7 +167,7 @@ func TestReadinessLocalConverge(t *testing.T) {
 					op.LeaderElector = readinessElector(t, "self", "self")
 				}
 				response := httptest.NewRecorder()
-				op.handleReadinessCheck(response, httptest.NewRequest(http.MethodGet, "/readyz", nil))
+				op.handleReadinessCheck(response, httptest.NewRequest(http.MethodGet, "/readyz", nil), httpLeaderProbe)
 				if phase == converge.FirstDone {
 					require.Equal(t, http.StatusOK, response.Code)
 					require.Equal(t, "Startup converge done.\n", response.Body.String())
@@ -174,10 +186,15 @@ func readinessHTTPServer(t *testing.T, handler http.HandlerFunc) string {
 	t.Cleanup(server.Close)
 	host, port, err := net.SplitHostPort(server.Listener.Addr().String())
 	require.NoError(t, err)
+	setReadinessPort(t, port)
+	return host
+}
+
+func setReadinessPort(t *testing.T, port string) {
+	t.Helper()
 	originalPort := app.ListenPort
 	app.ListenPort = port
 	t.Cleanup(func() { app.ListenPort = originalPort })
-	return host
 }
 
 func readinessElector(t *testing.T, identity, leader string) *leaderelection.LeaderElector {

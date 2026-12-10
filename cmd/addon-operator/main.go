@@ -104,8 +104,6 @@ func start(logger *log.Logger, cfg *app.Config) func(cmd *cobra.Command, args []
 			addon_operator.WithLogger(logger.Named("addon-operator")),
 		)
 
-		operator.StartAPIServer()
-
 		if os.Getenv("ADDON_OPERATOR_HA") == "true" {
 			operator.Logger.Info("Addon-operator is starting in HA mode")
 			runHAMode(ctx, operator)
@@ -113,6 +111,7 @@ func start(logger *log.Logger, cfg *app.Config) func(cmd *cobra.Command, args []
 			return nil
 		}
 
+		operator.StartAPIServer()
 		err := run(ctx, operator)
 		if err != nil {
 			operator.Logger.Fatal("run operator", log.Err(err))
@@ -210,5 +209,6 @@ func runHAMode(ctx context.Context, operator *addon_operator.AddonOperator) {
 		}
 	}()
 
+	operator.StartAPIServer()
 	operator.LeaderElector.Run(ctx)
 }
