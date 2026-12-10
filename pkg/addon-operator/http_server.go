@@ -21,29 +21,11 @@ import (
 )
 
 func (op *AddonOperator) registerAPIRoutes(apiScheme corev1.URIScheme) {
-	leaderProbe := httpLeaderProbe
-	if apiScheme == corev1.URISchemeHTTPS {
-		leaderProbe = httpsLeaderProbe
-	}
-
 	server := op.engine.APIServer
-	server.RegisterRoute(http.MethodGet, "/readyz", func(w http.ResponseWriter, r *http.Request) {
-		op.handleReadinessCheck(w, r, leaderProbe)
-	})
-
+	server.RegisterRoute(http.MethodGet, "/readyz", op.readinessHandler(apiScheme))
 	server.RegisterRoute(http.MethodGet, "/healthz", op.handleHealthCheck)
 	server.RegisterProtectedRoute(api.AccessDebug, http.MethodGet, "/", op.handleRootPage)
 	server.RegisterProtectedRoute(api.AccessDebug, http.MethodGet, "/status/converge", op.handleConvergeStatus)
-}
-
-// handleReadinessCheck responds with the readiness state of the operator
-func (op *AddonOperator) handleReadinessCheck(w http.ResponseWriter, req *http.Request, leaderProbe leaderReadinessProbe) {
-	if op.LeaderElector == nil || op.LeaderElector.IsLeader() {
-		op.reportStartupConvergeStatus(w)
-		return
-	}
-
-	op.checkLeaderReadiness(req.Context(), w, leaderProbe)
 }
 
 // reportStartupConvergeStatus writes the convergence status to the response
@@ -57,54 +39,60 @@ func (op *AddonOperator) reportStartupConvergeStatus(w http.ResponseWriter) {
 	}
 }
 
-// checkLeaderReadiness queries the leader instance to determine overall readiness.
-func (op *AddonOperator) checkLeaderReadiness(ctx context.Context, w http.ResponseWriter, leaderProbe leaderReadinessProbe) {
-	leader := op.LeaderElector.GetLeader()
-	if leader == "" {
-		http.Error(w, "HA mode is enabled but no leader is elected", http.StatusInternalServerError)
-		return
+func (op *AddonOperator) readinessHandler(scheme corev1.URIScheme) http.HandlerFunc {
+	// Probe the leader directly, bypassing environment proxies.
+	transport := &http.Transport{}
+	if scheme == corev1.URISchemeHTTPS {
+		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // the leader's pod address may be absent from the serving certificate
 	}
 
-	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
-	defer cancel()
+	client := &http.Client{Transport: transport}
+	context.AfterFunc(op.ctx, client.CloseIdleConnections)
 
-	if err := leaderProbe.check(ctx, leader, app.ListenPort); err != nil {
-		http.Error(w, err.Error(), http.StatusInternalServerError)
-		return
+	return func(w http.ResponseWriter, req *http.Request) {
+		if op.LeaderElector == nil || op.LeaderElector.IsLeader() {
+			op.reportStartupConvergeStatus(w)
+			return
+		}
+
+		leader := op.LeaderElector.GetLeader()
+		if leader == "" {
+			http.Error(w, "HA mode is enabled but no leader is elected", http.StatusInternalServerError)
+			return
+		}
+
+		ctx, cancel := context.WithTimeout(req.Context(), 3*time.Second)
+		defer cancel()
+
+		if err := requestLeaderReadiness(ctx, client, scheme, leader, app.ListenPort); err != nil {
+			http.Error(w, err.Error(), http.StatusInternalServerError)
+			return
+		}
+
+		w.WriteHeader(http.StatusOK)
+		_, _ = w.Write([]byte("HA mode is enabled and waiting for acquiring the lock.\n"))
 	}
-
-	w.WriteHeader(http.StatusOK)
-	_, _ = w.Write([]byte("HA mode is enabled and waiting for acquiring the lock.\n"))
 }
 
-// leaderReadinessProbe sends an anonymous GET /readyz to an operator replica.
-// It bypasses proxies, follows redirects and requires a final HTTP 200.
-type leaderReadinessProbe struct {
-	scheme string
-	client *http.Client
-}
-
-var (
-	httpLeaderProbe  = leaderReadinessProbe{scheme: "http", client: &http.Client{Transport: &http.Transport{}}}
-	httpsLeaderProbe = leaderReadinessProbe{scheme: "https", client: &http.Client{Transport: &http.Transport{
-		TLSClientConfig: &tls.Config{InsecureSkipVerify: true}, //nolint:gosec // the public /readyz needs no proof of who serves it
-	}}}
-)
-
-// check probes the replica that listens on host and port.
-func (p leaderReadinessProbe) check(ctx context.Context, host, port string) error {
+// requestLeaderReadiness sends an anonymous GET /readyz and expects a final HTTP 200.
+func requestLeaderReadiness(ctx context.Context, client *http.Client, scheme corev1.URIScheme, host, port string) error {
+	// JoinHostPort adds IPv6 brackets, so strip any existing pair to avoid [[::1]]:4222.
 	if strings.HasPrefix(host, "[") && strings.HasSuffix(host, "]") {
 		host = host[1 : len(host)-1]
 	}
 
-	target := url.URL{Scheme: p.scheme, Host: net.JoinHostPort(host, port), Path: "/readyz"}
+	target := url.URL{
+		Scheme: strings.ToLower(string(scheme)),
+		Host:   net.JoinHostPort(host, port),
+		Path:   "/readyz",
+	}
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodGet, target.String(), nil)
 	if err != nil {
 		return errors.New("HA mode is enabled but couldn't craft a request to the leader")
 	}
 
-	resp, err := p.client.Do(req)
+	resp, err := client.Do(req)
 	if err != nil {
 		return errors.New("HA mode is enabled but couldn't send a request to the leader")
 	}

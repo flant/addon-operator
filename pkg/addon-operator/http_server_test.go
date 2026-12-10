@@ -9,6 +9,7 @@ import (
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"time"
@@ -16,6 +17,7 @@ import (
 	"github.com/deckhouse/deckhouse/pkg/log"
 	"github.com/stretchr/testify/require"
 	coordinationv1 "k8s.io/api/coordination/v1"
+	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/tools/leaderelection"
@@ -55,9 +57,9 @@ func TestReadinessLeaderCheck(t *testing.T) {
 }
 
 func TestLeaderReadinessFollowsRedirect(t *testing.T) {
-	for _, scheme := range []string{"http", "https"} {
+	for _, scheme := range []corev1.URIScheme{corev1.URISchemeHTTP, corev1.URISchemeHTTPS} {
 		for _, status := range []int{http.StatusOK, http.StatusServiceUnavailable} {
-			t.Run(scheme+"/"+http.StatusText(status), func(t *testing.T) {
+			t.Run(strings.ToLower(string(scheme))+"/"+http.StatusText(status), func(t *testing.T) {
 				var followed atomic.Bool
 				mux := http.NewServeMux()
 				mux.Handle("/readyz", http.RedirectHandler("/status", http.StatusFound))
@@ -67,10 +69,8 @@ func TestLeaderReadinessFollowsRedirect(t *testing.T) {
 				})
 
 				server := httptest.NewUnstartedServer(mux)
-				probe := httpLeaderProbe
-				if scheme == "https" {
+				if scheme == corev1.URISchemeHTTPS {
 					server.StartTLS()
-					probe = httpsLeaderProbe
 				} else {
 					server.Start()
 				}
@@ -78,12 +78,14 @@ func TestLeaderReadinessFollowsRedirect(t *testing.T) {
 
 				host, port, err := net.SplitHostPort(server.Listener.Addr().String())
 				require.NoError(t, err)
-				err = probe.check(t.Context(), host, port)
+				setReadinessPort(t, port)
+				op := &AddonOperator{ctx: t.Context(), LeaderElector: readinessElector(t, "standby", host)}
+				response := getReadiness(t.Context(), op.readinessHandler(scheme))
 				require.True(t, followed.Load())
 				if status == http.StatusOK {
-					require.NoError(t, err)
+					require.Equal(t, http.StatusOK, response.Code)
 				} else {
-					require.Error(t, err)
+					require.Equal(t, http.StatusInternalServerError, response.Code)
 				}
 			})
 		}
@@ -93,10 +95,13 @@ func TestLeaderReadinessFollowsRedirect(t *testing.T) {
 func TestLeaderReadinessBypassesProxy(t *testing.T) {
 	// ProxyFromEnvironment caches its settings on first use in a process.
 	if os.Getenv("ADDON_TEST_LEADER_PROXY") == "1" {
-		ctx, cancel := context.WithTimeout(t.Context(), 5*time.Second)
-		defer cancel()
-		require.Error(t, httpLeaderProbe.check(ctx, "leader.invalid", "4222"))
-		require.Error(t, httpsLeaderProbe.check(ctx, "leader.invalid", "4222"))
+		// An unspecified address on port zero needs no DNS and is outside the implicit loopback proxy bypass.
+		setReadinessPort(t, "0")
+		op := &AddonOperator{ctx: t.Context(), LeaderElector: readinessElector(t, "standby", "0.0.0.0")}
+		for _, scheme := range []corev1.URIScheme{corev1.URISchemeHTTP, corev1.URISchemeHTTPS} {
+			response := getReadiness(t.Context(), op.readinessHandler(scheme))
+			require.Equal(t, http.StatusInternalServerError, response.Code)
+		}
 		return
 	}
 	var proxied atomic.Bool
@@ -130,10 +135,13 @@ func TestLeaderReadinessTLS(t *testing.T) {
 	const host = "localhost"
 	require.Error(t, server.Certificate().VerifyHostname(host))
 
-	require.Error(t, httpLeaderProbe.check(t.Context(), host, port), "a TLS listener does not answer plain HTTP")
 	setReadinessPort(t, port)
+	elector := readinessElector(t, "standby", host)
+	op := &AddonOperator{ctx: t.Context(), LeaderElector: elector}
+	plain := getReadiness(t.Context(), op.readinessHandler(corev1.URISchemeHTTP))
+	require.Equal(t, http.StatusInternalServerError, plain.Code, "a TLS listener does not answer plain HTTP")
 	cfg := testProtectionConfig(t, server.TLS.Certificates[0])
-	serverURL := startDiagnosticAPIServer(t, &cfg, readinessElector(t, "standby", host))
+	serverURL := startDiagnosticAPIServer(t, &cfg, elector)
 	client := server.Client()
 	t.Cleanup(client.CloseIdleConnections)
 	response, err := client.Get(serverURL + "/readyz")
@@ -145,14 +153,14 @@ func TestLeaderReadinessTLS(t *testing.T) {
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	require.Error(t, httpsLeaderProbe.check(ctx, host, port))
+	canceled := getReadiness(ctx, op.readinessHandler(corev1.URISchemeHTTPS))
+	require.Equal(t, http.StatusInternalServerError, canceled.Code)
 	require.EqualValues(t, 1, requests.Load())
 }
 
 func TestReadinessWithoutLeader(t *testing.T) {
-	op := &AddonOperator{LeaderElector: readinessElector(t, "standby", ""), Logger: log.NewNop()}
-	response := httptest.NewRecorder()
-	op.handleReadinessCheck(response, httptest.NewRequest(http.MethodGet, "/readyz", nil), httpLeaderProbe)
+	op := &AddonOperator{ctx: t.Context(), LeaderElector: readinessElector(t, "standby", ""), Logger: log.NewNop()}
+	response := getReadiness(t.Context(), op.readinessHandler(corev1.URISchemeHTTP))
 	require.Equal(t, http.StatusInternalServerError, response.Code)
 	require.Equal(t, "HA mode is enabled but no leader is elected\n", response.Body.String())
 }
@@ -161,13 +169,12 @@ func TestReadinessLocalConverge(t *testing.T) {
 	for _, mode := range []string{"non-HA", "leader"} {
 		t.Run(mode, func(t *testing.T) {
 			for _, phase := range []converge.FirstConvergePhase{converge.FirstStarted, converge.FirstDone} {
-				op := &AddonOperator{ConvergeState: converge.NewConvergeState(), Logger: log.NewNop()}
+				op := &AddonOperator{ctx: t.Context(), ConvergeState: converge.NewConvergeState(), Logger: log.NewNop()}
 				op.ConvergeState.SetFirstRunPhase(phase)
 				if mode == "leader" {
 					op.LeaderElector = readinessElector(t, "self", "self")
 				}
-				response := httptest.NewRecorder()
-				op.handleReadinessCheck(response, httptest.NewRequest(http.MethodGet, "/readyz", nil), httpLeaderProbe)
+				response := getReadiness(t.Context(), op.readinessHandler(corev1.URISchemeHTTP))
 				if phase == converge.FirstDone {
 					require.Equal(t, http.StatusOK, response.Code)
 					require.Equal(t, "Startup converge done.\n", response.Body.String())
@@ -178,6 +185,12 @@ func TestReadinessLocalConverge(t *testing.T) {
 			}
 		})
 	}
+}
+
+func getReadiness(ctx context.Context, handler http.HandlerFunc) *httptest.ResponseRecorder {
+	response := httptest.NewRecorder()
+	handler.ServeHTTP(response, httptest.NewRequestWithContext(ctx, http.MethodGet, "/readyz", nil))
+	return response
 }
 
 func readinessHTTPServer(t *testing.T, handler http.HandlerFunc) string {
