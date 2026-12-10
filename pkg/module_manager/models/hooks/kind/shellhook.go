@@ -393,6 +393,10 @@ func (sh *ShellHook) GetAfterDeleteHelm() *float64 {
 	return nil
 }
 
+func (sh *ShellHook) GetEnabledCondition() string {
+	return ""
+}
+
 type HookScheduleConfig struct {
 	// global module
 	BeforeAll *uint `json:"beforeAll" yaml:"beforeAll"`

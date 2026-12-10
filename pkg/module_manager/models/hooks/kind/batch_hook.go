@@ -416,6 +416,10 @@ func (h *BatchHook) GetAfterDeleteHelm() *float64 {
 	return &res
 }
 
+func (h *BatchHook) GetEnabledCondition() string {
+	return ""
+}
+
 // PrepareTmpFilesForHookRun creates temporary files for hook and returns environment variables with paths
 func (h *BatchHook) prepareTmpFilesForHookRun(bindingContext []byte, moduleSafeName string, configValues, values utils.Values) (map[string]string, error) {
 	var err error
