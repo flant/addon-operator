@@ -11,7 +11,6 @@ import (
 
 	"github.com/deckhouse/deckhouse/pkg/log"
 	metricsstorage "github.com/deckhouse/deckhouse/pkg/metrics-storage"
-	corev1 "k8s.io/api/core/v1"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
 	"k8s.io/client-go/kubernetes"
 	"k8s.io/client-go/rest"
@@ -180,10 +179,6 @@ func resolveConfig(cfg *app.Config, logger *log.Logger) *app.Config {
 // two config shapes meet, so the addon-operator config remains the only
 // source of truth that drives shell-operator too.
 //
-// Used by AddonOperator.AssembleCommonOperatorFromConfig to configure the
-// embedded shell-operator engine with the right listen address, kube client
-// settings, metric prefix, etc.
-//
 // Mappings:
 //   - App.HooksDir            ← App.GlobalHooksDir (addon-operator's global
 //     hooks directory plays the role of shell-operator's hooks directory).
@@ -303,12 +298,7 @@ func NewAddonOperator(ctx context.Context, metricsStorage, hookMetricStorage met
 	// Init logging subsystem.
 	app.SetupLogging(app.LogLevel, rc, ao.Logger)
 
-	// Hand the engine a fully-built *shapp.Config so it can derive both
-	// KubeClientConfigs (main + object-patcher), the HTTP listen address/port
-	// and the metric prefix in one place. This uses shell-operator v1.17.2's
-	// AssembleCommonOperatorFromConfig entrypoint, which removes the need for
-	// us to unpack fields by hand.
-	err := so.AssembleCommonOperatorFromConfig(ShellOperatorConfig(ao.config), []string{
+	err := so.AssembleDependenciesFromConfig(ShellOperatorConfig(ao.config), []string{
 		"module",
 		pkg.MetricKeyHook,
 		pkg.MetricKeyBinding,
@@ -501,8 +491,11 @@ func (op *AddonOperator) Stop() {
 // StartAPIServer serves the operator API over plain HTTP.
 func (op *AddonOperator) StartAPIServer() {
 	op.debugProtection = nil
-	op.registerAPIRoutes(corev1.URISchemeHTTP)
-	op.engine.APIServer.Start(op.ctx)
+
+	op.engine.SetupAPIServer(op.config.App.ListenAddress, op.config.App.ListenPort)
+	server := op.engine.APIServer
+	op.registerAddonRoutes(server.Router, nil)
+	server.Start(op.ctx)
 }
 
 // StartProtectedAPIServer serves the API over HTTPS and shares its RBAC policy with the debug listener.
@@ -524,12 +517,13 @@ func (op *AddonOperator) StartProtectedAPIServer(cfg api.ProtectionConfig) error
 		return fmt.Errorf("configure protected API: %w", err)
 	}
 
-	op.registerAPIRoutes(corev1.URISchemeHTTPS)
-
-	if err := op.engine.APIServer.StartProtected(op.ctx, protection); err != nil {
+	if err := op.engine.SetupProtectedAPIServer(op.config.App.ListenAddress, op.config.App.ListenPort, protection); err != nil {
 		return err
 	}
 
+	server := op.engine.APIServer
+	op.registerAddonRoutes(server.Router, protection)
+	server.Start(op.ctx)
 	op.debugProtection = protection
 
 	return nil

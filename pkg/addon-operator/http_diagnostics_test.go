@@ -27,6 +27,7 @@ import (
 	"k8s.io/client-go/tools/leaderelection"
 
 	"github.com/flant/addon-operator/pkg/addon-operator/converge"
+	"github.com/flant/addon-operator/pkg/app"
 	"github.com/flant/shell-operator/pkg/api"
 	shell_operator "github.com/flant/shell-operator/pkg/shell-operator"
 )
@@ -248,10 +249,14 @@ current-context: diagnostic-test
 		shell_operator.WithLogger(log.NewNop()),
 		shell_operator.WithMetricStorage(metricsstorage.NewMetricStorage(metricsstorage.WithNewRegistry())),
 	)
-	kubeConfig := shell_operator.KubeClientConfig{Config: kubeconfig}
-	require.NoError(t, engine.AssembleCommonOperator("127.0.0.1", port, nil, kubeConfig, kubeConfig))
+	config := &app.Config{
+		App:  app.AppSettings{ListenAddress: "127.0.0.1", ListenPort: port},
+		Kube: app.KubeSettings{Config: kubeconfig},
+	}
+	require.NoError(t, engine.AssembleDependenciesFromConfig(ShellOperatorConfig(config), nil))
+	require.Nil(t, engine.APIServer)
 	op := &AddonOperator{
-		ctx: ctx, engine: engine, LeaderElector: elector,
+		ctx: ctx, engine: engine, config: config, LeaderElector: elector,
 		ConvergeState: converge.NewConvergeState(), MetricStorage: engine.MetricStorage, Logger: log.NewNop(),
 	}
 	scheme := "http"

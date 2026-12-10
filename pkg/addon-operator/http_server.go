@@ -12,6 +12,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/go-chi/chi/v5"
 	corev1 "k8s.io/api/core/v1"
 
 	"github.com/flant/addon-operator/pkg/addon-operator/converge"
@@ -20,12 +21,19 @@ import (
 	"github.com/flant/shell-operator/pkg/task/queue"
 )
 
-func (op *AddonOperator) registerAPIRoutes(apiScheme corev1.URIScheme) {
-	server := op.engine.APIServer
-	server.RegisterRoute(http.MethodGet, "/readyz", op.readinessHandler(apiScheme))
-	server.RegisterRoute(http.MethodGet, "/healthz", op.handleHealthCheck)
-	server.RegisterProtectedRoute(api.AccessDebug, http.MethodGet, "/", op.handleRootPage)
-	server.RegisterProtectedRoute(api.AccessDebug, http.MethodGet, "/status/converge", op.handleConvergeStatus)
+func (op *AddonOperator) registerAddonRoutes(router chi.Router, protection *api.Protection) {
+	debugRoutes := router
+	apiScheme := corev1.URISchemeHTTP
+
+	if protection != nil {
+		debugRoutes = router.With(protection.Require(api.AccessDebug))
+		apiScheme = corev1.URISchemeHTTPS
+	}
+
+	router.Get("/readyz", op.readinessHandler(apiScheme))
+	router.Get("/healthz", op.handleHealthCheck)
+	debugRoutes.Get("/", op.handleRootPage)
+	debugRoutes.Get("/status/converge", op.handleConvergeStatus)
 }
 
 // reportStartupConvergeStatus writes the convergence status to the response
