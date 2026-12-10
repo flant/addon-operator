@@ -525,10 +525,13 @@ func (op *AddonOperator) StartProtectedAPIServer(cfg api.ProtectionConfig) error
 	}
 
 	op.registerAPIRoutes(corev1.URISchemeHTTPS)
+
 	if err := op.engine.APIServer.StartProtected(op.ctx, protection); err != nil {
 		return err
 	}
+
 	op.debugProtection = protection
+
 	return nil
 }
 

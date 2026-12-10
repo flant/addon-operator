@@ -112,6 +112,7 @@ func start(logger *log.Logger, cfg *app.Config) func(cmd *cobra.Command, args []
 		}
 
 		operator.StartAPIServer()
+
 		err := run(ctx, operator)
 		if err != nil {
 			operator.Logger.Fatal("run operator", log.Err(err))

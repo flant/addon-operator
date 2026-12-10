@@ -42,6 +42,7 @@ func (op *AddonOperator) handleReadinessCheck(w http.ResponseWriter, req *http.R
 		op.reportStartupConvergeStatus(w)
 		return
 	}
+
 	op.checkLeaderReadiness(req.Context(), w, leaderProbe)
 }
 

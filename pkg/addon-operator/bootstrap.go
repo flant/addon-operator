@@ -41,6 +41,7 @@ func (op *AddonOperator) bootstrap() error {
 	} else {
 		op.DebugServer, err = shell_operator.RunDefaultDebugServer(app.DebugUnixSocket, app.DebugHTTPServerAddr, logger)
 	}
+
 	if err != nil {
 		log.Error("Fatal: start Debug server", log.Err(err))
 		return fmt.Errorf("start Debug server: %w", err)
