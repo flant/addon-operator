@@ -112,7 +112,7 @@ func TestDebugStartup(t *testing.T) {
 	}
 }
 
-func TestDebugStartRetry(t *testing.T) {
+func TestDebugStartupSocketError(t *testing.T) {
 	t.Setenv("FLANT_KUBE_CLIENT_IN_MEMORY_DISCOVERY_CACHE", "true")
 
 	socketDir := filepath.Join(t.TempDir(), "d")
@@ -122,19 +122,10 @@ func TestDebugStartRetry(t *testing.T) {
 	cfg.Kube.Config = diagnosticKubeconfig(t)
 	cfg.Debug.UnixSocket = filepath.Join(socketDir, "s")
 	op, _ := setupTestAddonOperator(t, "startup_tasks", WithConfig(cfg))
+	t.Cleanup(op.Stop)
+
 	err := op.Start(t.Context())
 	require.ErrorContains(t, err, "start debug server")
 	require.ErrorContains(t, err, socketDir)
-
-	require.NoError(t, os.Remove(socketDir))
-	require.NoError(t, op.Start(t.Context()))
-	t.Cleanup(op.Stop)
-
-	client, err := debug.NewClient(cfg.Debug.UnixSocket)
-	require.NoError(t, err)
-	t.Cleanup(client.Close)
-
-	body, err := client.Get("http://debug/global/list.json")
-	require.NoError(t, err)
-	require.Contains(t, string(body), "hook01_startup_20_kube.sh")
+	require.Nil(t, op.engine.TaskQueues.GetMain())
 }

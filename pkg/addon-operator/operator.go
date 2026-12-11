@@ -104,8 +104,6 @@ type AddonOperator struct {
 
 	// The debug listener starts when the operator assumes leadership.
 	debugProtection *api.Protection
-	// A listener error leaves the module manager and main queue ready for another Start.
-	debugStartPending bool
 
 	// CRDExtraLabels contains labels for processing CRD files
 	// like heritage=addon-operator
@@ -446,13 +444,11 @@ func ensureTempDirectory(inDir string) (string, error) {
 // Start runs all managers, event and queue handlers.
 // TODO: implement context in various dependencies (ModuleManager, KubeConfigManaer, etc)
 func (op *AddonOperator) Start(ctx context.Context) error {
-	if !op.debugStartPending {
-		if err := op.bootstrap(); err != nil {
-			return fmt.Errorf("bootstrap: %w", err)
-		}
-
-		op.createMainQueue(op.engine.TaskQueues)
+	if err := op.bootstrap(); err != nil {
+		return fmt.Errorf("bootstrap: %w", err)
 	}
+
+	op.createMainQueue(op.engine.TaskQueues)
 
 	var err error
 	if op.debugProtection != nil {
@@ -461,8 +457,8 @@ func (op *AddonOperator) Start(ctx context.Context) error {
 		err = op.DebugServer.Init()
 	}
 
-	op.debugStartPending = err != nil
 	if err != nil {
+		op.engine.TaskQueues.Remove(queue.MainQueueName)
 		return fmt.Errorf("start debug server: %w", err)
 	}
 
