@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/deckhouse/deckhouse/pkg/log"
 	"github.com/go-chi/chi/v5"
 	apierrors "k8s.io/apimachinery/pkg/api/errors"
 	"k8s.io/cli-runtime/pkg/genericiooptions"
@@ -27,6 +28,15 @@ import (
 )
 
 const fieldManagerName = "kubectl-client-side-apply"
+
+func newDebugServer(cfg app.DebugSettings, logger *log.Logger) *debug.Server {
+	server := debug.NewServer("/debug", cfg.UnixSocket, cfg.HTTPServerAddr, logger)
+	server.RegisterHandler(http.MethodGet, "/", func(_ *http.Request) (any, error) {
+		return "debug endpoint is alive", nil
+	})
+
+	return server
+}
 
 func (op *AddonOperator) RegisterDebugGlobalRoutes(dbgSrv *debug.Server) {
 	dbgSrv.RegisterHandler(http.MethodGet, "/global/list.{format:(json|yaml)}", func(_ *http.Request) (any, error) {

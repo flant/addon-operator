@@ -2,6 +2,7 @@ package addon_operator
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"log/slog"
 	"os"
@@ -12,8 +13,11 @@ import (
 	"github.com/deckhouse/deckhouse/pkg/log"
 	metricsstorage "github.com/deckhouse/deckhouse/pkg/metrics-storage"
 	metav1 "k8s.io/apimachinery/pkg/apis/meta/v1"
+	"k8s.io/client-go/kubernetes"
+	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/leaderelection"
+	"k8s.io/client-go/util/cert"
 
 	"github.com/flant/addon-operator/pkg"
 	"github.com/flant/addon-operator/pkg/addon-operator/converge"
@@ -33,6 +37,7 @@ import (
 	taskservice "github.com/flant/addon-operator/pkg/task/service"
 	"github.com/flant/addon-operator/pkg/utils"
 	"github.com/flant/kube-client/client"
+	"github.com/flant/shell-operator/pkg/api"
 	shapp "github.com/flant/shell-operator/pkg/app"
 	runtimeConfig "github.com/flant/shell-operator/pkg/config"
 	"github.com/flant/shell-operator/pkg/debug"
@@ -73,6 +78,7 @@ type AddonOperator struct {
 	// a map of channels to communicate with parallel queues and its lock
 	parallelTaskChannels *paralleltask.TaskChannels
 
+	// DebugServer accepts application routes before Start opens the listeners.
 	DebugServer *debug.Server
 
 	// KubeConfigManager monitors changes in ConfigMap.
@@ -96,9 +102,12 @@ type AddonOperator struct {
 	MetricStorage metricsstorage.Storage
 
 	// LeaderElector represents leaderelection client for HA mode
-	LeaderElector *leaderelection.LeaderElector
+	LeaderElector    *leaderelection.LeaderElector
+	leaderCAFile     string
+	leaderServerName string
 
-	leaderReadinessCheck func(context.Context, string) error
+	// The debug listener starts when the operator assumes leadership.
+	debugProtection *api.Protection
 
 	// CRDExtraLabels contains labels for processing CRD files
 	// like heritage=addon-operator
@@ -120,14 +129,12 @@ func WithLogger(logger *log.Logger) Option {
 	}
 }
 
-// WithLeaderReadinessCheck sets the leader probe used by standby replicas.
-// The check receives the leader identity and returns nil when the leader is ready.
-// It must honor context cancellation and support concurrent calls.
-// A returned error is logged at the debug level and is not sent to the client.
-// A nil check keeps the default HTTP probe on the operator's listen port.
-func WithLeaderReadinessCheck(check func(context.Context, string) error) Option {
+// WithLeaderReadinessTLS selects the trusted CAs and certificate name for the HTTPS leader probe.
+// An empty caFile uses the system roots. An empty serverName verifies the host from the leader lease.
+func WithLeaderReadinessTLS(caFile, serverName string) Option {
 	return func(operator *AddonOperator) {
-		operator.leaderReadinessCheck = check
+		operator.leaderCAFile = caFile
+		operator.leaderServerName = serverName
 	}
 }
 
@@ -185,10 +192,6 @@ func resolveConfig(cfg *app.Config, logger *log.Logger) *app.Config {
 // populated shell-operator *shapp.Config. It is the single place where the
 // two config shapes meet, so the addon-operator config remains the only
 // source of truth that drives shell-operator too.
-//
-// Used by AddonOperator.AssembleCommonOperatorFromConfig to configure the
-// embedded shell-operator engine with the right listen address, kube client
-// settings, metric prefix, etc.
 //
 // Mappings:
 //   - App.HooksDir            ← App.GlobalHooksDir (addon-operator's global
@@ -309,12 +312,7 @@ func NewAddonOperator(ctx context.Context, metricsStorage, hookMetricStorage met
 	// Init logging subsystem.
 	app.SetupLogging(app.LogLevel, rc, ao.Logger)
 
-	// Hand the engine a fully-built *shapp.Config so it can derive both
-	// KubeClientConfigs (main + object-patcher), the HTTP listen address/port
-	// and the metric prefix in one place. This uses shell-operator v1.17.2's
-	// AssembleCommonOperatorFromConfig entrypoint, which removes the need for
-	// us to unpack fields by hand.
-	err := so.AssembleCommonOperatorFromConfig(ShellOperatorConfig(ao.config), []string{
+	err := so.AssembleDependenciesFromConfig(ShellOperatorConfig(ao.config), []string{
 		"module",
 		pkg.MetricKeyHook,
 		pkg.MetricKeyBinding,
@@ -343,6 +341,8 @@ func NewAddonOperator(ctx context.Context, metricsStorage, hookMetricStorage met
 	}
 
 	ao.engine = so
+	ao.DebugServer = newDebugServer(ao.config.Debug, ao.Logger.Named("debug-server"))
+	so.DebugServer = ao.DebugServer
 	ao.runtimeConfig = rc
 	ao.MetricStorage = so.MetricStorage
 	ao.CRDExtraLabels = crdExtraLabels
@@ -461,12 +461,24 @@ func (op *AddonOperator) Start(ctx context.Context) error {
 		return fmt.Errorf("bootstrap: %w", err)
 	}
 
-	log.Info("Start first converge for modules")
-	// Loading the onStartup hooks into the queue and running all modules.
-	// Turning tracking changes on only after startup ends.
+	op.createMainQueue(op.engine.TaskQueues)
 
-	// Bootstrap main queue with tasks to run Startup process.
-	op.BootstrapMainQueue(op.engine.TaskQueues)
+	var err error
+	if op.debugProtection != nil {
+		err = op.DebugServer.InitProtected(op.debugProtection)
+	} else {
+		err = op.DebugServer.Init()
+	}
+
+	if err != nil {
+		op.engine.TaskQueues.Remove(queue.MainQueueName)
+		return fmt.Errorf("start debug server: %w", err)
+	}
+
+	log.Info("Start first converge for modules")
+	op.startAdmissionAndMetrics()
+	op.enqueueStartupTasks()
+
 	// Start main task queue handler
 	op.engine.TaskQueues.StartMain(ctx)
 	// Precreate queues for parallel tasks
@@ -504,11 +516,55 @@ func (op *AddonOperator) Stop() {
 	}
 }
 
+// StartAPIServer serves the operator API over plain HTTP.
 func (op *AddonOperator) StartAPIServer() {
-	op.registerReadyzRoute()
-	op.registerProfilerRedirects()
-	// start http server with metrics
-	op.engine.APIServer.Start(op.ctx)
+	op.debugProtection = nil
+
+	op.engine.SetupAPIServer(op.config.App.ListenAddress, op.config.App.ListenPort)
+	server := op.engine.APIServer
+	op.registerAddonRoutes(server.Router, nil, nil)
+	server.Start(op.ctx)
+}
+
+// StartProtectedAPIServer serves the API over HTTPS and shares its RBAC policy with the debug listener.
+func (op *AddonOperator) StartProtectedAPIServer(cfg api.ProtectionConfig) error {
+	leaderTLS := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: op.leaderServerName}
+	if op.leaderCAFile != "" {
+		roots, err := cert.NewPool(op.leaderCAFile)
+		if err != nil {
+			return fmt.Errorf("load leader readiness CA: %w", err)
+		}
+
+		leaderTLS.RootCAs = roots
+	}
+
+	// Access reviews use their own client, so they do not spend the request budget of the operator.
+	reviewConfig := rest.CopyConfig(op.engine.KubeClient.RestConfig())
+	reviewConfig.RateLimiter = nil
+	reviewConfig.QPS = rest.DefaultQPS
+	reviewConfig.Burst = rest.DefaultBurst
+	reviewConfig.UserAgent = "addon-operator/api"
+
+	reviewClient, err := kubernetes.NewForConfig(reviewConfig)
+	if err != nil {
+		return fmt.Errorf("create review client: %w", err)
+	}
+
+	protection, err := api.NewProtection(cfg, reviewClient, op.MetricStorage, op.Logger)
+	if err != nil {
+		return fmt.Errorf("configure protected API: %w", err)
+	}
+
+	if err := op.engine.SetupProtectedAPIServer(op.config.App.ListenAddress, op.config.App.ListenPort, protection); err != nil {
+		return err
+	}
+
+	server := op.engine.APIServer
+	op.registerAddonRoutes(server.Router, protection, leaderTLS)
+	server.Start(op.ctx)
+	op.debugProtection = protection
+
+	return nil
 }
 
 // KubeClient returns default common kubernetes client initialized by shell-operator
@@ -614,6 +670,20 @@ func shouldEnableSchedulesOnStartup(hk typedHook) bool {
 // - Purge unknown Helm releases.
 // - Start reload all modules.
 func (op *AddonOperator) BootstrapMainQueue(tqs *queue.TaskQueueSet) {
+	op.createMainQueue(tqs)
+	op.enqueueStartupTasks()
+}
+
+func (op *AddonOperator) createMainQueue(tqs *queue.TaskQueueSet) {
+	tqs.WithMainName(queue.MainQueueName)
+	tqs.NewNamedQueue(queue.MainQueueName, op.TaskService.Handle,
+		queue.WithCompactionCallback(queueutils.CompactionCallback(op.ModuleManager, op.Logger)),
+		queue.WithCompactableTypes(queueutils.MergeTasks...),
+		queue.WithLogger(op.Logger.With(pkg.LogKeyOperatorComponent, "mainQueue")),
+	)
+}
+
+func (op *AddonOperator) enqueueStartupTasks() {
 	logLabels := map[string]string{
 		// TODO: what is the purpose of this label?
 		// we set it only here and read in lot of places
@@ -622,15 +692,6 @@ func (op *AddonOperator) BootstrapMainQueue(tqs *queue.TaskQueueSet) {
 	}
 	// create onStartup for global hooks
 	logEntry := utils.EnrichLoggerWithLabels(op.Logger, logLabels)
-
-	// Prepopulate main queue with 'onStartup' and 'enable kubernetes bindings' tasks for
-	// global hooks and add a task to discover modules state.
-	tqs.WithMainName("main")
-	tqs.NewNamedQueue("main", op.TaskService.Handle,
-		queue.WithCompactionCallback(queueutils.CompactionCallback(op.ModuleManager, op.Logger)),
-		queue.WithCompactableTypes(queueutils.MergeTasks...),
-		queue.WithLogger(op.Logger.With(pkg.LogKeyOperatorComponent, "mainQueue")),
-	)
 
 	tasks := op.CreateBootstrapTasks(logLabels)
 	op.logTaskAdd(logEntry, "append", tasks...)

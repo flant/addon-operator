@@ -15,11 +15,8 @@ import (
 	"github.com/flant/addon-operator/pkg/task"
 	taskservice "github.com/flant/addon-operator/pkg/task/service"
 	"github.com/flant/shell-operator/pkg/debug"
-	shell_operator "github.com/flant/shell-operator/pkg/shell-operator"
 )
 
-// Bootstrap inits all dependencies for a full-fledged AddonOperator instance.
-// It initializes the debug server and assembles all components needed for operation.
 func (op *AddonOperator) bootstrap() error {
 	// Log application startup message
 	log.Info(app.AppStartMessage)
@@ -32,20 +29,8 @@ func (op *AddonOperator) bootstrap() error {
 	log.Info("Addon-operator namespace",
 		slog.String(pkg.LogKeyNamespace, op.DefaultNamespace))
 
-	// Initialize the debug server for troubleshooting and monitoring
-	var err error
-
-	op.DebugServer, err = shell_operator.RunDefaultDebugServer(app.DebugUnixSocket, app.DebugHTTPServerAddr, op.Logger.Named("debug-server"))
-	if err != nil {
-		log.Error("Fatal: start Debug server", log.Err(err))
-		return fmt.Errorf("start Debug server: %w", err)
-	}
-
-	// Assemble all operator components including routes, admission server, metrics updaters, and module management
-	err = op.Assemble(op.DebugServer)
-	if err != nil {
-		log.Error("Fatal", log.Err(err))
-		return fmt.Errorf("assemble Debug server: %w", err)
+	if err := op.initModuleManagerAndDebugRoutes(op.DebugServer); err != nil {
+		return fmt.Errorf("assemble operator: %w", err)
 	}
 
 	cfg := &taskservice.TaskHandlerServiceConfig{
@@ -65,12 +50,13 @@ func (op *AddonOperator) bootstrap() error {
 	return nil
 }
 
-// Assemble initializes and connects components of the AddonOperator.
-// It sets up debugging http endpoints, starts netrics services, and initializes the module manager.
+// Assemble configures the module manager, debug routes, metrics and admission server.
 func (op *AddonOperator) Assemble(debugServer *debug.Server) error {
-	// Register default HTTP routes for the operator
-	op.registerDefaultRoutes()
+	op.startAdmissionAndMetrics()
+	return op.initModuleManagerAndDebugRoutes(debugServer)
+}
 
+func (op *AddonOperator) startAdmissionAndMetrics() {
 	// Start the admission server if enabled in application configuration
 	if app.AdmissionServerEnabled {
 		op.AdmissionServer.start(op.ctx)
@@ -86,7 +72,9 @@ func (op *AddonOperator) Assemble(debugServer *debug.Server) error {
 
 		return hm.ModuleName, hm.HookName
 	})
+}
 
+func (op *AddonOperator) initModuleManagerAndDebugRoutes(debugServer *debug.Server) error {
 	// Register debug HTTP endpoints to inspect internal state
 	op.engine.RegisterDebugQueueRoutes(debugServer)
 	op.engine.RegisterDebugConfigRoutes(debugServer, op.runtimeConfig)
