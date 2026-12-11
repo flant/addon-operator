@@ -21,16 +21,13 @@ import (
 	"github.com/flant/shell-operator/pkg/task/queue"
 )
 
-func (op *AddonOperator) registerAddonRoutes(router chi.Router, protection *api.Protection) {
+func (op *AddonOperator) registerAddonRoutes(router chi.Router, protection *api.Protection, leaderTLS *tls.Config) {
 	debugRoutes := router
-	apiScheme := corev1.URISchemeHTTP
-
 	if protection != nil {
 		debugRoutes = router.With(protection.Require(api.AccessDebug))
-		apiScheme = corev1.URISchemeHTTPS
 	}
 
-	router.Get("/readyz", op.readinessHandler(apiScheme))
+	router.Get("/readyz", op.readinessHandler(leaderTLS))
 	router.Get("/healthz", op.handleHealthCheck)
 	debugRoutes.Get("/", op.handleRootPage)
 	debugRoutes.Get("/status/converge", op.handleConvergeStatus)
@@ -47,14 +44,14 @@ func (op *AddonOperator) reportStartupConvergeStatus(w http.ResponseWriter) {
 	}
 }
 
-func (op *AddonOperator) readinessHandler(scheme corev1.URIScheme) http.HandlerFunc {
-	// Probe the leader directly, bypassing environment proxies.
-	transport := &http.Transport{}
-	if scheme == corev1.URISchemeHTTPS {
-		transport.TLSClientConfig = &tls.Config{InsecureSkipVerify: true} //nolint:gosec // the leader's pod address may be absent from the serving certificate
+func (op *AddonOperator) readinessHandler(leaderTLS *tls.Config) http.HandlerFunc {
+	scheme := corev1.URISchemeHTTP
+	if leaderTLS != nil {
+		scheme = corev1.URISchemeHTTPS
 	}
 
-	client := &http.Client{Transport: transport}
+	// Probe the leader directly, bypassing environment proxies.
+	client := &http.Client{Transport: &http.Transport{TLSClientConfig: leaderTLS}}
 	context.AfterFunc(op.ctx, client.CloseIdleConnections)
 
 	return func(w http.ResponseWriter, req *http.Request) {

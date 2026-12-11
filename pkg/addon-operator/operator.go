@@ -2,6 +2,7 @@ package addon_operator
 
 import (
 	"context"
+	"crypto/tls"
 	"fmt"
 	"log/slog"
 	"os"
@@ -16,6 +17,7 @@ import (
 	"k8s.io/client-go/rest"
 	"k8s.io/client-go/tools/cache"
 	"k8s.io/client-go/tools/leaderelection"
+	"k8s.io/client-go/util/cert"
 
 	"github.com/flant/addon-operator/pkg"
 	"github.com/flant/addon-operator/pkg/addon-operator/converge"
@@ -100,7 +102,9 @@ type AddonOperator struct {
 	MetricStorage metricsstorage.Storage
 
 	// LeaderElector represents leaderelection client for HA mode
-	LeaderElector *leaderelection.LeaderElector
+	LeaderElector    *leaderelection.LeaderElector
+	leaderCAFile     string
+	leaderServerName string
 
 	// The debug listener starts when the operator assumes leadership.
 	debugProtection *api.Protection
@@ -122,6 +126,15 @@ type Option func(operator *AddonOperator)
 func WithLogger(logger *log.Logger) Option {
 	return func(operator *AddonOperator) {
 		operator.Logger = logger
+	}
+}
+
+// WithLeaderReadinessTLS selects the trusted CAs and certificate name for the HTTPS leader probe.
+// An empty caFile uses the system roots. An empty serverName verifies the host from the leader lease.
+func WithLeaderReadinessTLS(caFile, serverName string) Option {
+	return func(operator *AddonOperator) {
+		operator.leaderCAFile = caFile
+		operator.leaderServerName = serverName
 	}
 }
 
@@ -509,12 +522,22 @@ func (op *AddonOperator) StartAPIServer() {
 
 	op.engine.SetupAPIServer(op.config.App.ListenAddress, op.config.App.ListenPort)
 	server := op.engine.APIServer
-	op.registerAddonRoutes(server.Router, nil)
+	op.registerAddonRoutes(server.Router, nil, nil)
 	server.Start(op.ctx)
 }
 
 // StartProtectedAPIServer serves the API over HTTPS and shares its RBAC policy with the debug listener.
 func (op *AddonOperator) StartProtectedAPIServer(cfg api.ProtectionConfig) error {
+	leaderTLS := &tls.Config{MinVersion: tls.VersionTLS12, ServerName: op.leaderServerName}
+	if op.leaderCAFile != "" {
+		roots, err := cert.NewPool(op.leaderCAFile)
+		if err != nil {
+			return fmt.Errorf("load leader readiness CA: %w", err)
+		}
+
+		leaderTLS.RootCAs = roots
+	}
+
 	// Access reviews use their own client, so they do not spend the request budget of the operator.
 	reviewConfig := rest.CopyConfig(op.engine.KubeClient.RestConfig())
 	reviewConfig.RateLimiter = nil
@@ -537,7 +560,7 @@ func (op *AddonOperator) StartProtectedAPIServer(cfg api.ProtectionConfig) error
 	}
 
 	server := op.engine.APIServer
-	op.registerAddonRoutes(server.Router, protection)
+	op.registerAddonRoutes(server.Router, protection, leaderTLS)
 	server.Start(op.ctx)
 	op.debugProtection = protection
 

@@ -238,7 +238,7 @@ current-context: diagnostic-test
 	return kubeconfig
 }
 
-func startDiagnosticAPIServer(t *testing.T, cfg *api.ProtectionConfig, elector *leaderelection.LeaderElector) string {
+func startDiagnosticAPIServer(t *testing.T, cfg *api.ProtectionConfig, elector *leaderelection.LeaderElector, opts ...Option) string {
 	t.Helper()
 	t.Setenv("FLANT_KUBE_CLIENT_IN_MEMORY_DISCOVERY_CACHE", "true")
 
@@ -265,6 +265,10 @@ func startDiagnosticAPIServer(t *testing.T, cfg *api.ProtectionConfig, elector *
 		ctx: ctx, engine: engine, config: config, LeaderElector: elector,
 		ConvergeState: converge.NewConvergeState(), MetricStorage: engine.MetricStorage, Logger: log.NewNop(),
 	}
+	for _, opt := range opts {
+		opt(op)
+	}
+
 	scheme := "http"
 	if cfg == nil {
 		op.StartAPIServer()

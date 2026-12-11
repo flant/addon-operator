@@ -3,12 +3,14 @@ package addon_operator
 import (
 	"context"
 	"crypto/tls"
+	"encoding/pem"
 	"io"
 	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -22,6 +24,7 @@ import (
 	"k8s.io/client-go/kubernetes/fake"
 	"k8s.io/client-go/tools/leaderelection"
 	"k8s.io/client-go/tools/leaderelection/resourcelock"
+	"k8s.io/client-go/util/cert"
 
 	"github.com/flant/addon-operator/pkg/addon-operator/converge"
 	"github.com/flant/addon-operator/pkg/app"
@@ -69,8 +72,10 @@ func TestLeaderReadinessFollowsRedirect(t *testing.T) {
 				})
 
 				server := httptest.NewUnstartedServer(mux)
+				var leaderTLS *tls.Config
 				if scheme == corev1.URISchemeHTTPS {
 					server.StartTLS()
+					leaderTLS = server.Client().Transport.(*http.Transport).TLSClientConfig
 				} else {
 					server.Start()
 				}
@@ -80,7 +85,7 @@ func TestLeaderReadinessFollowsRedirect(t *testing.T) {
 				require.NoError(t, err)
 				setReadinessPort(t, port)
 				op := &AddonOperator{ctx: t.Context(), LeaderElector: readinessElector(t, "standby", host)}
-				response := getReadiness(t.Context(), op.readinessHandler(scheme))
+				response := getReadiness(t.Context(), op.readinessHandler(leaderTLS))
 				require.True(t, followed.Load())
 				if status == http.StatusOK {
 					require.Equal(t, http.StatusOK, response.Code)
@@ -98,8 +103,8 @@ func TestLeaderReadinessBypassesProxy(t *testing.T) {
 		// An unspecified address on port zero needs no DNS and is outside the implicit loopback proxy bypass.
 		setReadinessPort(t, "0")
 		op := &AddonOperator{ctx: t.Context(), LeaderElector: readinessElector(t, "standby", "0.0.0.0")}
-		for _, scheme := range []corev1.URIScheme{corev1.URISchemeHTTP, corev1.URISchemeHTTPS} {
-			response := getReadiness(t.Context(), op.readinessHandler(scheme))
+		for _, leaderTLS := range []*tls.Config{nil, {MinVersion: tls.VersionTLS12}} {
+			response := getReadiness(t.Context(), op.readinessHandler(leaderTLS))
 			require.Equal(t, http.StatusInternalServerError, response.Code)
 		}
 		return
@@ -115,6 +120,15 @@ func TestLeaderReadinessBypassesProxy(t *testing.T) {
 }
 
 func TestLeaderReadinessTLS(t *testing.T) {
+	const serverName = "operator.test"
+	certPEM, keyPEM, err := cert.GenerateSelfSignedCertKey(serverName, nil, nil)
+	require.NoError(t, err)
+	keyPair, err := tls.X509KeyPair(certPEM, keyPEM)
+	require.NoError(t, err)
+	_, caPEM := pem.Decode(certPEM)
+	caFile := filepath.Join(t.TempDir(), "ca.crt")
+	require.NoError(t, os.WriteFile(caFile, caPEM, 0o600))
+
 	var requests atomic.Int32
 	server := httptest.NewUnstartedServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		requests.Add(1)
@@ -126,41 +140,55 @@ func TestLeaderReadinessTLS(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusOK)
 	}))
-	server.TLS = &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: tls.RequestClientCert}
+	server.TLS = &tls.Config{MinVersion: tls.VersionTLS12, ClientAuth: tls.RequestClientCert, Certificates: []tls.Certificate{keyPair}}
 	server.StartTLS()
 	t.Cleanup(server.Close)
-	_, port, err := net.SplitHostPort(server.Listener.Addr().String())
+	host, port, err := net.SplitHostPort(server.Listener.Addr().String())
 	require.NoError(t, err)
-	// The leader is addressed by a name that its certificate does not list, and no root trusts the certificate.
-	const host = "localhost"
 	require.Error(t, server.Certificate().VerifyHostname(host))
 
 	setReadinessPort(t, port)
 	elector := readinessElector(t, "standby", host)
 	op := &AddonOperator{ctx: t.Context(), LeaderElector: elector}
-	plain := getReadiness(t.Context(), op.readinessHandler(corev1.URISchemeHTTP))
+	plain := getReadiness(t.Context(), op.readinessHandler(nil))
 	require.Equal(t, http.StatusInternalServerError, plain.Code, "a TLS listener does not answer plain HTTP")
-	cfg := testProtectionConfig(t, server.TLS.Certificates[0])
-	serverURL := startDiagnosticAPIServer(t, &cfg, elector)
-	client := server.Client()
-	t.Cleanup(client.CloseIdleConnections)
-	response, err := client.Get(serverURL + "/readyz")
-	require.NoError(t, err)
-	defer response.Body.Close()
-	_, err = io.Copy(io.Discard, response.Body)
-	require.NoError(t, err)
-	require.Equal(t, http.StatusOK, response.StatusCode)
+
+	standby := httptest.NewTLSServer(http.NotFoundHandler())
+	t.Cleanup(standby.Close)
+	cfg := testProtectionConfig(t, standby.TLS.Certificates[0])
+	for _, tc := range []struct {
+		name, caFile, serverName string
+		status                   int
+	}{
+		{"trusted issuer and service name", caFile, serverName, http.StatusOK},
+		{"wrong issuer", cfg.CertFile, serverName, http.StatusInternalServerError},
+		{"wrong service name", caFile, "other.test", http.StatusInternalServerError},
+		{"use lease hostname", caFile, "", http.StatusInternalServerError},
+		{"use system roots", "", serverName, http.StatusInternalServerError},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			serverURL := startDiagnosticAPIServer(t, &cfg, elector, WithLeaderReadinessTLS(tc.caFile, tc.serverName))
+			response, err := standby.Client().Get(serverURL + "/readyz")
+			require.NoError(t, err)
+			defer response.Body.Close()
+			_, err = io.Copy(io.Discard, response.Body)
+			require.NoError(t, err)
+			require.Equal(t, tc.status, response.StatusCode)
+		})
+	}
 
 	ctx, cancel := context.WithCancel(t.Context())
 	cancel()
-	canceled := getReadiness(ctx, op.readinessHandler(corev1.URISchemeHTTPS))
+	roots, err := cert.NewPool(caFile)
+	require.NoError(t, err)
+	canceled := getReadiness(ctx, op.readinessHandler(&tls.Config{MinVersion: tls.VersionTLS12, RootCAs: roots, ServerName: serverName}))
 	require.Equal(t, http.StatusInternalServerError, canceled.Code)
 	require.EqualValues(t, 1, requests.Load())
 }
 
 func TestReadinessWithoutLeader(t *testing.T) {
 	op := &AddonOperator{ctx: t.Context(), LeaderElector: readinessElector(t, "standby", ""), Logger: log.NewNop()}
-	response := getReadiness(t.Context(), op.readinessHandler(corev1.URISchemeHTTP))
+	response := getReadiness(t.Context(), op.readinessHandler(nil))
 	require.Equal(t, http.StatusInternalServerError, response.Code)
 	require.Equal(t, "HA mode is enabled but no leader is elected\n", response.Body.String())
 }
@@ -174,7 +202,7 @@ func TestReadinessLocalConverge(t *testing.T) {
 				if mode == "leader" {
 					op.LeaderElector = readinessElector(t, "self", "self")
 				}
-				response := getReadiness(t.Context(), op.readinessHandler(corev1.URISchemeHTTP))
+				response := getReadiness(t.Context(), op.readinessHandler(nil))
 				if phase == converge.FirstDone {
 					require.Equal(t, http.StatusOK, response.Code)
 					require.Equal(t, "Startup converge done.\n", response.Body.String())
