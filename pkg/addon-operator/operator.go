@@ -76,6 +76,7 @@ type AddonOperator struct {
 	// a map of channels to communicate with parallel queues and its lock
 	parallelTaskChannels *paralleltask.TaskChannels
 
+	// DebugServer accepts application routes before Start opens the listeners.
 	DebugServer *debug.Server
 
 	// KubeConfigManager monitors changes in ConfigMap.
@@ -103,6 +104,8 @@ type AddonOperator struct {
 
 	// The debug listener starts when the operator assumes leadership.
 	debugProtection *api.Protection
+	// A listener error leaves the module manager and main queue ready for another Start.
+	debugStartPending bool
 
 	// CRDExtraLabels contains labels for processing CRD files
 	// like heritage=addon-operator
@@ -327,6 +330,8 @@ func NewAddonOperator(ctx context.Context, metricsStorage, hookMetricStorage met
 	}
 
 	ao.engine = so
+	ao.DebugServer = newDebugServer(ao.config.Debug, ao.Logger.Named("debug-server"))
+	so.DebugServer = ao.DebugServer
 	ao.runtimeConfig = rc
 	ao.MetricStorage = so.MetricStorage
 	ao.CRDExtraLabels = crdExtraLabels
@@ -441,16 +446,30 @@ func ensureTempDirectory(inDir string) (string, error) {
 // Start runs all managers, event and queue handlers.
 // TODO: implement context in various dependencies (ModuleManager, KubeConfigManaer, etc)
 func (op *AddonOperator) Start(ctx context.Context) error {
-	if err := op.bootstrap(); err != nil {
-		return fmt.Errorf("bootstrap: %w", err)
+	if !op.debugStartPending {
+		if err := op.bootstrap(); err != nil {
+			return fmt.Errorf("bootstrap: %w", err)
+		}
+
+		op.createMainQueue(op.engine.TaskQueues)
+	}
+
+	var err error
+	if op.debugProtection != nil {
+		err = op.DebugServer.InitProtected(op.debugProtection)
+	} else {
+		err = op.DebugServer.Init()
+	}
+
+	op.debugStartPending = err != nil
+	if err != nil {
+		return fmt.Errorf("start debug server: %w", err)
 	}
 
 	log.Info("Start first converge for modules")
-	// Loading the onStartup hooks into the queue and running all modules.
-	// Turning tracking changes on only after startup ends.
+	op.startAdmissionAndMetrics()
+	op.enqueueStartupTasks()
 
-	// Bootstrap main queue with tasks to run Startup process.
-	op.BootstrapMainQueue(op.engine.TaskQueues)
 	// Start main task queue handler
 	op.engine.TaskQueues.StartMain(ctx)
 	// Precreate queues for parallel tasks
@@ -632,6 +651,20 @@ func shouldEnableSchedulesOnStartup(hk typedHook) bool {
 // - Purge unknown Helm releases.
 // - Start reload all modules.
 func (op *AddonOperator) BootstrapMainQueue(tqs *queue.TaskQueueSet) {
+	op.createMainQueue(tqs)
+	op.enqueueStartupTasks()
+}
+
+func (op *AddonOperator) createMainQueue(tqs *queue.TaskQueueSet) {
+	tqs.WithMainName(queue.MainQueueName)
+	tqs.NewNamedQueue(queue.MainQueueName, op.TaskService.Handle,
+		queue.WithCompactionCallback(queueutils.CompactionCallback(op.ModuleManager, op.Logger)),
+		queue.WithCompactableTypes(queueutils.MergeTasks...),
+		queue.WithLogger(op.Logger.With(pkg.LogKeyOperatorComponent, "mainQueue")),
+	)
+}
+
+func (op *AddonOperator) enqueueStartupTasks() {
 	logLabels := map[string]string{
 		// TODO: what is the purpose of this label?
 		// we set it only here and read in lot of places
@@ -640,15 +673,6 @@ func (op *AddonOperator) BootstrapMainQueue(tqs *queue.TaskQueueSet) {
 	}
 	// create onStartup for global hooks
 	logEntry := utils.EnrichLoggerWithLabels(op.Logger, logLabels)
-
-	// Prepopulate main queue with 'onStartup' and 'enable kubernetes bindings' tasks for
-	// global hooks and add a task to discover modules state.
-	tqs.WithMainName(queue.MainQueueName)
-	tqs.NewNamedQueue(queue.MainQueueName, op.TaskService.Handle,
-		queue.WithCompactionCallback(queueutils.CompactionCallback(op.ModuleManager, op.Logger)),
-		queue.WithCompactableTypes(queueutils.MergeTasks...),
-		queue.WithLogger(op.Logger.With(pkg.LogKeyOperatorComponent, "mainQueue")),
-	)
 
 	tasks := op.CreateBootstrapTasks(logLabels)
 	op.logTaskAdd(logEntry, "append", tasks...)

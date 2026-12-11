@@ -218,9 +218,8 @@ func TestAPIRoutesAccess(t *testing.T) {
 	}
 }
 
-func startDiagnosticAPIServer(t *testing.T, cfg *api.ProtectionConfig, elector *leaderelection.LeaderElector) string {
+func diagnosticKubeconfig(t *testing.T) string {
 	t.Helper()
-	t.Setenv("FLANT_KUBE_CLIENT_IN_MEMORY_DISCOVERY_CACHE", "true")
 	kubeconfig := filepath.Join(t.TempDir(), "kubeconfig")
 	// Operator assembly needs a kubeconfig before the test supplies its review server.
 	require.NoError(t, os.WriteFile(kubeconfig, []byte(`apiVersion: v1
@@ -235,6 +234,13 @@ contexts:
     cluster: diagnostic-test
 current-context: diagnostic-test
 `), 0600))
+
+	return kubeconfig
+}
+
+func startDiagnosticAPIServer(t *testing.T, cfg *api.ProtectionConfig, elector *leaderelection.LeaderElector) string {
+	t.Helper()
+	t.Setenv("FLANT_KUBE_CLIENT_IN_MEMORY_DISCOVERY_CACHE", "true")
 
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)
@@ -251,7 +257,7 @@ current-context: diagnostic-test
 	)
 	config := &app.Config{
 		App:  app.AppSettings{ListenAddress: "127.0.0.1", ListenPort: port},
-		Kube: app.KubeSettings{Config: kubeconfig},
+		Kube: app.KubeSettings{Config: diagnosticKubeconfig(t)},
 	}
 	require.NoError(t, engine.AssembleDependenciesFromConfig(ShellOperatorConfig(config), nil))
 	require.Nil(t, engine.APIServer)
