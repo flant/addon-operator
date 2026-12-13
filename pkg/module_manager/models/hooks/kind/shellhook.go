@@ -139,6 +139,7 @@ func (sh *ShellHook) Execute(ctx context.Context, configVersion string, bContext
 			if f == "" {
 				continue
 			}
+
 			err := os.Remove(f)
 			if err != nil {
 				sh.Hook.Logger.With(pkg.LogKeyHook, sh.GetName()).
@@ -148,6 +149,7 @@ func (sh *ShellHook) Execute(ctx context.Context, configVersion string, bContext
 			}
 		}
 	}(err)
+
 	if err != nil {
 		return nil, err
 	}

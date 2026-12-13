@@ -135,6 +135,7 @@ func (h *BatchHook) Execute(ctx context.Context, configVersion string, bContext 
 			if f == "" {
 				continue
 			}
+
 			err := os.Remove(f)
 			if err != nil {
 				h.Hook.Logger.With(pkg.LogKeyHook, h.GetName()).
@@ -144,6 +145,7 @@ func (h *BatchHook) Execute(ctx context.Context, configVersion string, bContext 
 			}
 		}
 	}(err)
+
 	if err != nil {
 		return nil, err
 	}
