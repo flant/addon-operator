@@ -511,9 +511,11 @@ func (h *BatchHook) prepareConfigValuesJsonFile(moduleSafeName string, configVal
 		return "", err
 	}
 
-	h.Hook.Logger.Debug("Prepared module hook config values",
-		slog.String(pkg.LogKeyModule, moduleSafeName),
-		slog.String(pkg.LogKeyValues, configValues.DebugString()))
+	if h.Hook.Logger.Enabled(context.Background(), slog.LevelDebug) {
+		h.Hook.Logger.Debug("Prepared module hook config values",
+			slog.String(pkg.LogKeyModule, moduleSafeName),
+			slog.String(pkg.LogKeyValues, configValues.DebugString()))
+	}
 
 	return path, nil
 }
@@ -531,9 +533,11 @@ func (h *BatchHook) prepareValuesJsonFile(moduleSafeName string, values utils.Va
 		return "", err
 	}
 
-	h.Hook.Logger.Debug("Prepared module hook values",
-		slog.String(pkg.LogKeyModule, moduleSafeName),
-		slog.String(pkg.LogKeyValues, values.DebugString()))
+	if h.Hook.Logger.Enabled(context.Background(), slog.LevelDebug) {
+		h.Hook.Logger.Debug("Prepared module hook values",
+			slog.String(pkg.LogKeyModule, moduleSafeName),
+			slog.String(pkg.LogKeyValues, values.DebugString()))
+	}
 
 	return path, nil
 }
