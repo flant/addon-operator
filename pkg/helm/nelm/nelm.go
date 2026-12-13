@@ -10,7 +10,6 @@ import (
 	"path/filepath"
 	"runtime/debug"
 	"sort"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
@@ -306,28 +305,6 @@ func (c *NelmClient) WithExtraAnnotations(annotations map[string]string) {
 // GetAnnotations returns the annotations for testing purposes
 func (c *NelmClient) GetAnnotations() map[string]string {
 	return c.annotations
-}
-
-func (c *NelmClient) LastReleaseStatus(releaseName string) (string, string, error) {
-	ctx := contextWithModule(context.Background(), releaseName)
-
-	releaseGetResult, err := c.actions.ReleaseGet(ctx, releaseName, *c.opts.Namespace, action.ReleaseGetOptions{
-		KubeConnectionOptions: common.KubeConnectionOptions{
-			KubeContextCurrent: c.opts.KubeContext,
-		},
-		OutputNoPrint:        true,
-		ReleaseStorageDriver: c.opts.HelmDriver,
-	})
-	if err != nil {
-		var releaseNotFoundErr *action.ReleaseNotFoundError
-		if errors.As(err, &releaseNotFoundErr) {
-			return "0", "", fmt.Errorf("get nelm release %q: %w", releaseName, err)
-		}
-
-		return "", "", fmt.Errorf("get nelm release %q: %w", releaseName, err)
-	}
-
-	return strconv.FormatInt(int64(releaseGetResult.Release.Revision), 10), releaseGetResult.Release.Status.String(), nil
 }
 
 func (c *NelmClient) UpgradeRelease(releaseName, modulePath string, valuesPaths []string, setValues []string, releaseLabels map[string]string, namespace string) error {
