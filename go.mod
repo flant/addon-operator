@@ -3,7 +3,7 @@ module github.com/flant/addon-operator
 go 1.26.4
 
 require (
-	cel.dev/cel-go v0.32.0
+	cel.dev/cel-go v0.33.4
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc
 	github.com/deckhouse/deckhouse/pkg/log v0.3.0
 	github.com/deckhouse/deckhouse/pkg/metrics-storage v0.4.0
