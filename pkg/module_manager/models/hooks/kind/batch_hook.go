@@ -124,23 +124,18 @@ func (h *BatchHook) Execute(ctx context.Context, configVersion string, bContext 
 
 	versionedContextList := bindingcontext.ConvertBindingContextList(configVersion, bContext)
 
-	bindingContextBytes, err := versionedContextList.Json()
-	if err != nil {
-		return nil, err
-	}
-
-	// tmp files has uuid in name and create only in tmp folder (because of RO filesystem)
-	tmpFiles, err := h.prepareTmpFilesForHookRun(bindingContextBytes, moduleSafeName, configValues, values)
-	if err != nil {
-		return nil, err
-	}
+	tmpFiles, err := h.prepareTmpFilesForHookRun(versionedContextList, moduleSafeName, configValues, values)
 	// Remove tmp files after execution
-	defer func() {
-		if app.DebugKeepTmpFiles {
+	defer func(prepErr error) {
+		if app.DebugKeepTmpFiles && prepErr == nil {
 			return
 		}
 
 		for _, f := range tmpFiles {
+			if f == "" {
+				continue
+			}
+
 			err := os.Remove(f)
 			if err != nil {
 				h.Hook.Logger.With(pkg.LogKeyHook, h.GetName()).
@@ -149,7 +144,11 @@ func (h *BatchHook) Execute(ctx context.Context, configVersion string, bContext 
 						log.Err(err))
 			}
 		}
-	}()
+	}(err)
+
+	if err != nil {
+		return nil, err
+	}
 
 	configValuesPatchPath := tmpFiles["CONFIG_VALUES_JSON_PATCH_PATH"]
 	valuesPatchPath := tmpFiles["VALUES_JSON_PATCH_PATH"]
@@ -417,10 +416,15 @@ func (h *BatchHook) GetAfterDeleteHelm() *float64 {
 }
 
 // PrepareTmpFilesForHookRun creates temporary files for hook and returns environment variables with paths
-func (h *BatchHook) prepareTmpFilesForHookRun(bindingContext []byte, moduleSafeName string, configValues, values utils.Values) (map[string]string, error) {
+func (h *BatchHook) prepareTmpFilesForHookRun(bindingContext bindingcontext.BindingContextList, moduleSafeName string, configValues, values utils.Values) (map[string]string, error) {
 	var err error
 
 	tmpFiles := make(map[string]string)
+
+	tmpFiles["BINDING_CONTEXT_PATH"], err = prepareBindingContextFile(h.TmpDir, moduleSafeName, h.SafeName(), bindingContext)
+	if err != nil {
+		return tmpFiles, err
+	}
 
 	tmpFiles["CONFIG_VALUES_PATH"], err = h.prepareConfigValuesJsonFile(moduleSafeName, configValues)
 	if err != nil {
@@ -428,11 +432,6 @@ func (h *BatchHook) prepareTmpFilesForHookRun(bindingContext []byte, moduleSafeN
 	}
 
 	tmpFiles["VALUES_PATH"], err = h.prepareValuesJsonFile(moduleSafeName, values)
-	if err != nil {
-		return tmpFiles, err
-	}
-
-	tmpFiles["BINDING_CONTEXT_PATH"], err = h.prepareBindingContextJsonFile(moduleSafeName, bindingContext)
 	if err != nil {
 		return tmpFiles, err
 	}
@@ -464,18 +463,6 @@ func (h *BatchHook) prepareTmpFilesForHookRun(bindingContext []byte, moduleSafeN
 func (h *BatchHook) prepareMetricsFile() (string, error) {
 	path := filepath.Join(h.TmpDir, fmt.Sprintf("%s.module-hook-metrics-%s.json", h.SafeName(), uuid.Must(uuid.NewV4()).String()))
 	if err := utils.CreateEmptyWritableFile(path); err != nil {
-		return "", err
-	}
-
-	return path, nil
-}
-
-// BINDING_CONTEXT_PATH
-func (h *BatchHook) prepareBindingContextJsonFile(moduleSafeName string, bindingContext []byte) (string, error) {
-	path := filepath.Join(h.TmpDir, fmt.Sprintf("%s.module-hook-%s-binding-context-%s.json", moduleSafeName, h.SafeName(), uuid.Must(uuid.NewV4()).String()))
-
-	err := utils.DumpData(path, bindingContext)
-	if err != nil {
 		return "", err
 	}
 
