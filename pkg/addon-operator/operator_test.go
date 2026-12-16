@@ -42,7 +42,8 @@ type assembleResult struct {
 	cmNamespace          string
 }
 
-func assembleTestAddonOperator(t *testing.T, configPath string) (*AddonOperator, *assembleResult) {
+func setupTestAddonOperator(t *testing.T, configPath string, opts ...Option) (*AddonOperator, *assembleResult) {
+	t.Helper()
 	g := NewWithT(t)
 
 	const defaultNamespace = "default"
@@ -110,7 +111,7 @@ func assembleTestAddonOperator(t *testing.T, configPath string) (*AddonOperator,
 	prometheus.DefaultRegisterer = registry
 
 	// Assemble AddonOperator.
-	op := NewAddonOperator(context.Background(), nil, nil, WithLogger(log.NewNop()))
+	op := NewAddonOperator(t.Context(), nil, nil, append(opts, WithLogger(log.NewNop()))...)
 	op.engine.KubeClient = kubeClient
 	// Mock helm client for ModuleManager
 	result.helmClient = &mockhelm.Client{}
@@ -153,7 +154,14 @@ func assembleTestAddonOperator(t *testing.T, configPath string) (*AddonOperator,
 	}
 	op.ModuleManager = module_manager.NewModuleManager(op.ctx, &cfg, log.NewNop())
 
-	err = op.InitModuleManager()
+	return op, result
+}
+
+func assembleTestAddonOperator(t *testing.T, configPath string) (*AddonOperator, *assembleResult) {
+	t.Helper()
+	g := NewWithT(t)
+	op, result := setupTestAddonOperator(t, configPath)
+	err := op.InitModuleManager()
 	g.Expect(err).ShouldNot(HaveOccurred(), "Should init ModuleManager")
 	_ = op.ModuleManager.RecalculateGraph(map[string]string{})
 
