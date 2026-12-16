@@ -3,15 +3,16 @@ module github.com/flant/addon-operator
 go 1.26.4
 
 require (
+	cel.dev/cel-go v0.32.0
 	github.com/davecgh/go-spew v1.1.2-0.20180830191138-d8f796af33cc
-	github.com/deckhouse/deckhouse/pkg/log v0.2.1
+	github.com/deckhouse/deckhouse/pkg/log v0.3.0
 	github.com/deckhouse/deckhouse/pkg/metrics-storage v0.4.0
-	github.com/deckhouse/module-sdk v0.14.0
+	github.com/deckhouse/module-sdk v0.14.2
 	github.com/dominikbraun/graph v0.23.0
 	github.com/ettle/strcase v0.2.0
-	github.com/flant/kube-client v1.10.0
+	github.com/flant/kube-client v1.11.0
 	github.com/flant/shell-operator v1.21.10
-	github.com/go-chi/chi/v5 v5.3.0
+	github.com/go-chi/chi/v5 v5.5.0
 	github.com/go-openapi/loads v0.23.2
 	github.com/go-openapi/spec v0.22.1
 	github.com/go-openapi/strfmt v0.26.2
@@ -19,7 +20,6 @@ require (
 	github.com/go-openapi/validate v0.25.1
 	github.com/goccy/go-graphviz v0.2.9
 	github.com/gofrs/uuid/v5 v5.4.0
-	github.com/google/cel-go v0.29.0
 	github.com/gookit/color v1.6.0 // indirect
 	github.com/hashicorp/go-multierror v1.1.1
 	github.com/kennygrant/sanitize v1.2.4

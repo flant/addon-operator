@@ -5,9 +5,9 @@ import (
 	"fmt"
 	"strings"
 
+	"cel.dev/cel-go/cel"
+	celast "cel.dev/cel-go/common/ast"
 	"github.com/go-openapi/spec"
-	"github.com/google/cel-go/cel"
-	celast "github.com/google/cel-go/common/ast"
 	"google.golang.org/protobuf/types/known/structpb"
 )
 
