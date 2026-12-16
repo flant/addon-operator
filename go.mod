@@ -44,7 +44,7 @@ require (
 require (
 	github.com/deckhouse/deckhouse/pkg/kube-rbac-auth v0.3.0
 	github.com/go-openapi/swag/loading v0.26.0
-	github.com/werf/nelm/v2 v2.3.0
+	github.com/werf/nelm/v2 v2.5.0
 )
 
 require (
@@ -53,6 +53,7 @@ require (
 	github.com/clipperhouse/uax29/v2 v2.7.0 // indirect
 	github.com/cloudflare/circl v1.6.3 // indirect
 	github.com/dustin/go-humanize v1.0.1 // indirect
+	github.com/evanw/esbuild v0.28.2 // indirect
 	github.com/fluxcd/cli-utils v0.37.2-flux.1 // indirect
 	github.com/go-openapi/swag/pools v0.29.2 // indirect
 	github.com/goccy/go-json v0.10.6 // indirect
@@ -81,7 +82,6 @@ require (
 	github.com/go-openapi/swag/yamlutils v0.29.2 // indirect
 	github.com/go-resty/resty/v2 v2.17.2 // indirect
 	github.com/go-viper/mapstructure/v2 v2.5.0 // indirect
-	github.com/gosimple/slug v1.15.0 // indirect
 	github.com/gosimple/unidecode v1.0.1 // indirect
 	github.com/hashicorp/go-cleanhttp v0.5.2 // indirect
 	github.com/hashicorp/go-retryablehttp v0.7.8 // indirect
@@ -208,8 +208,8 @@ require (
 	github.com/tidwall/pretty v1.2.1 // indirect
 	github.com/tidwall/sjson v1.2.5 // indirect
 	github.com/wI2L/jsondiff v0.7.0 // indirect
-	github.com/werf/common-go v0.0.0-20260831162604-46c3b45163be // indirect
-	github.com/werf/kubedog v0.13.1-0.20261103160714-1ed920dee18b // indirect
+	github.com/werf/common-go v0.0.0-20261125073053-b286a2df0162 // indirect
+	github.com/werf/kubedog v0.13.1-0.20261127105118-4d0349fa9ed5 // indirect
 	github.com/werf/lockgate v0.1.1 // indirect
 	github.com/werf/logboek v0.6.1 // indirect
 	github.com/xeipuuv/gojsonpointer v0.0.0-20190905194746-02993c407bfb // indirect
