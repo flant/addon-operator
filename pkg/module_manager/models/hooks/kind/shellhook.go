@@ -590,9 +590,11 @@ func (sh *ShellHook) prepareConfigValuesJsonFile(moduleSafeName string, configVa
 		return "", err
 	}
 
-	sh.Hook.Logger.Debug("Prepared module hook config values",
-		slog.String(pkg.LogKeyModule, moduleSafeName),
-		slog.String(pkg.LogKeyValues, configValues.DebugString()))
+	if sh.Hook.Logger.Enabled(context.Background(), slog.LevelDebug) {
+		sh.Hook.Logger.Debug("Prepared module hook config values",
+			slog.String(pkg.LogKeyModule, moduleSafeName),
+			slog.String(pkg.LogKeyValues, configValues.DebugString()))
+	}
 
 	return path, nil
 }
@@ -610,9 +612,11 @@ func (sh *ShellHook) prepareValuesJsonFile(moduleSafeName string, values utils.V
 		return "", err
 	}
 
-	sh.Hook.Logger.Debug("Prepared module hook values",
-		slog.String(pkg.LogKeyModule, moduleSafeName),
-		slog.String(pkg.LogKeyValues, values.DebugString()))
+	if sh.Hook.Logger.Enabled(context.Background(), slog.LevelDebug) {
+		sh.Hook.Logger.Debug("Prepared module hook values",
+			slog.String(pkg.LogKeyModule, moduleSafeName),
+			slog.String(pkg.LogKeyValues, values.DebugString()))
+	}
 
 	return path, nil
 }
