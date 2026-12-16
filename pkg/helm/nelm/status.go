@@ -11,7 +11,6 @@ import (
 
 	"github.com/werf/nelm/v2/pkg/action"
 	"github.com/werf/nelm/v2/pkg/common"
-	helmrelease "github.com/werf/nelm/v2/pkg/helm/pkg/release"
 	"github.com/werf/nelm/v2/pkg/kube"
 	"github.com/werf/nelm/v2/pkg/release"
 )
@@ -43,7 +42,9 @@ func (c *NelmClient) LastReleaseStatus(name string) (revision, status string, er
 // status match ReleaseGet. Building the CLI result would parse every manifest
 // and coalesce chart values, neither of which the monitor uses.
 func latestStatus(ctx context.Context, store releaseReader, namespace, name string) (string, string, error) {
-	rel, err := store.GetRelease(ctx, name, 0)
+	revision := release.Revision{Name: name, Namespace: namespace}
+
+	data, err := store.LoadRevision(ctx, revision, release.LoadRevisionOptions{})
 	if err != nil {
 		if errors.Is(err, release.ErrReleaseNotFound) {
 			return "0", "", fmt.Errorf("failed to get nelm release %q: %w", name, &action.ReleaseNotFoundError{ReleaseName: name, ReleaseNamespace: namespace})
@@ -52,11 +53,11 @@ func latestStatus(ctx context.Context, store releaseReader, namespace, name stri
 		return "", "", fmt.Errorf("failed to read latest release %q: %w", name, err)
 	}
 
-	return strconv.Itoa(rel.Version()), rel.Status(), nil
+	return strconv.Itoa(data.Revision.Version), data.Revision.Status, nil
 }
 
 type releaseReader interface {
-	GetRelease(context.Context, string, int) (helmrelease.Accessor, error)
+	LoadRevision(context.Context, release.Revision, release.LoadRevisionOptions) (*release.RevisionData, error)
 }
 
 func openReleaseStorage(ctx context.Context, namespace, kubeContext, driver string) (release.ReleaseStorager, error) {
