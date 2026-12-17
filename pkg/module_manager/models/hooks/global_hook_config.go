@@ -18,8 +18,9 @@ type GlobalHookConfig struct {
 	GlobalV1 *GlobalHookConfigV0
 
 	// effective config values
-	BeforeAll *BeforeAllConfig
-	AfterAll  *AfterAllConfig
+	BeforeAll        *BeforeAllConfig
+	AfterAll         *AfterAllConfig
+	EnabledCondition string
 }
 
 type BeforeAllConfig struct {
@@ -113,6 +114,8 @@ func (c *GlobalHookConfig) LoadHookConfig(configLoader gohook.HookConfigLoader) 
 		c.AfterAll.BindingName = string(AfterAll)
 		c.AfterAll.Order = *afterAll
 	}
+
+	c.EnabledCondition = configLoader.GetEnabledCondition()
 
 	return nil
 }
