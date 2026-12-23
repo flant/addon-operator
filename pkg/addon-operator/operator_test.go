@@ -2,6 +2,7 @@ package addon_operator
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"os"
 	"path/filepath"
@@ -19,6 +20,7 @@ import (
 	"sigs.k8s.io/yaml"
 
 	"github.com/flant/addon-operator/pkg/addon-operator/converge"
+	"github.com/flant/addon-operator/pkg/app"
 	mockhelm "github.com/flant/addon-operator/pkg/helm/test/mock"
 	mockhelmresmgr "github.com/flant/addon-operator/pkg/helm_resources_manager/test/mock"
 	. "github.com/flant/addon-operator/pkg/hook/types"
@@ -27,7 +29,9 @@ import (
 	"github.com/flant/addon-operator/pkg/module_manager"
 	"github.com/flant/addon-operator/pkg/module_manager/models/modules"
 	"github.com/flant/addon-operator/pkg/task"
+	"github.com/flant/addon-operator/pkg/task/functional"
 	taskservice "github.com/flant/addon-operator/pkg/task/service"
+	"github.com/flant/addon-operator/pkg/utils"
 	"github.com/flant/kube-client/fake"
 	. "github.com/flant/shell-operator/pkg/hook/types"
 	sh_task "github.com/flant/shell-operator/pkg/task"
@@ -366,6 +370,52 @@ func Test_Operator_ConvergeModules_main_queue_only(t *testing.T) {
 			g.Expect(historyInfo.hookName).To(ContainSubstring("/"+parts[1]), "hook name should match for history entry %d, got %+v", i, historyInfo)
 		}
 	}
+}
+
+func TestConvergeModulesResumeAfterFunctionalModuleRun(t *testing.T) {
+	g := NewWithT(t)
+	op, _ := assembleTestAddonOperator(t, "converge__main_queue_only")
+	queues := op.engine.TaskQueues
+	op.createMainQueue(queues)
+	main := queues.GetMain()
+	parallelName := fmt.Sprintf(app.ParallelQueueNamePattern, 0)
+	queues.NewNamedQueue(parallelName, op.TaskService.ParallelHandle)
+	parallel := queues.GetByName(parallelName)
+
+	op.ConvergeState.SetFirstRunPhase(converge.FirstStarted)
+	op.ConvergeState.SetPhase(converge.WaitDeleteAndRunModules)
+	op.TaskService.GetFunctionalScheduler().Add(&functional.Request{
+		Name: "module-alpha", DoStartup: true, IsReloadAll: true,
+	})
+	main.AddLast(converge.NewConvergeModulesTask("startup", converge.OperatorStartup, nil))
+
+	global := op.ModuleManager.GetGlobal()
+	var afterAll int
+	var reloadValues []any
+	main.Handler = func(ctx context.Context, current sh_task.Task) queue.TaskResult {
+		if current.GetType() == task.GlobalHookRun && task.HookMetadataAccessor(current).BindingType == AfterAll {
+			afterAll++
+		}
+		if current.GetProp(converge.ConvergeEventProp) == converge.GlobalValuesChanged && op.ConvergeState.GetPhase() == converge.StandBy {
+			reloadValues = append(reloadValues, global.GetValues(false)["param"])
+		}
+		return op.TaskService.Handle(ctx, current)
+	}
+	main.Start(op.ctx)
+
+	// Hold ModuleRun in the parallel queue while global hooks request two reloads.
+	g.Eventually(parallel.Length, "5s").Should(Equal(1))
+	for _, value := range []string{"first", "latest"} {
+		global.SaveConfigValues(utils.Values{"param": value})
+		main.AddLast(converge.NewConvergeModulesTask("change", converge.GlobalValuesChanged, nil))
+	}
+	g.Expect(op.IsStartupConvergeDone()).To(BeFalse())
+	parallel.Start(op.ctx)
+
+	g.Eventually(op.ConvergeState.FirstRunDoneC, "15s").Should(BeClosed())
+	g.Expect(afterAll).To(Equal(2))
+	g.Expect(reloadValues).To(Equal([]any{"latest"}))
+	g.Expect(op.ConvergeState.GetPhase()).To(Equal(converge.StandBy))
 }
 
 // This test case checks tasks sequence in the 'main' queue when

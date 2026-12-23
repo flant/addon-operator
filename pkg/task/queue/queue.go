@@ -189,6 +189,23 @@ func (s *Service) RemoveAdjacentConvergeModules(queueName string, afterId string
 	})
 }
 
+// MainQueueHasNonConvergeModulesTask reports whether yielding to the tail
+// would let the main queue do work other than waiting for the same scheduler.
+func (s *Service) MainQueueHasNonConvergeModulesTask() bool {
+	q := s.engine.TaskQueues.GetMain()
+	if q == nil {
+		return false
+	}
+
+	for _, t := range q.GetSnapshot() {
+		if t.GetType() != task.ConvergeModules {
+			return true
+		}
+	}
+
+	return false
+}
+
 // queueHasPendingModuleRunTask returns true if queue has pending tasks
 // with the type "ModuleRun" related to the module "moduleName".
 func (s *Service) MainQueueHasPendingModuleRunTask(moduleName string) bool {
