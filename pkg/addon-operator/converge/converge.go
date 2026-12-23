@@ -19,9 +19,10 @@ type ConvergeState struct {
 	onConvergeStart  func()
 	onConvergeFinish func()
 
-	phaseMu       sync.RWMutex
-	phase         ConvergePhase
-	firstRunPhase FirstConvergePhase
+	phaseMu            sync.RWMutex
+	phase              ConvergePhase
+	firstRunPhase      FirstConvergePhase
+	nextSchedulerCheck time.Time
 }
 
 type ConvergePhase string
@@ -79,6 +80,10 @@ func (cs *ConvergeState) SetPhase(ph ConvergePhase) {
 	cs.phaseMu.Lock()
 	defer cs.phaseMu.Unlock()
 
+	if ph != cs.phase {
+		cs.nextSchedulerCheck = time.Time{}
+	}
+
 	cs.phase = ph
 
 	if ph == RunBeforeAll && cs.onConvergeStart != nil {
@@ -95,6 +100,22 @@ func (cs *ConvergeState) GetPhase() ConvergePhase {
 	defer cs.phaseMu.RUnlock()
 
 	return cs.phase
+}
+
+// ReserveSchedulerCheck returns zero if the caller can poll now, otherwise
+// the remaining delay. All ConvergeModules tasks share the same deadline.
+func (cs *ConvergeState) ReserveSchedulerCheck(interval time.Duration) time.Duration {
+	cs.phaseMu.Lock()
+	defer cs.phaseMu.Unlock()
+
+	now := time.Now()
+	if delay := cs.nextSchedulerCheck.Sub(now); delay > 0 {
+		return delay
+	}
+
+	cs.nextSchedulerCheck = now.Add(interval)
+
+	return 0
 }
 
 const ConvergeEventProp = "converge.event"
