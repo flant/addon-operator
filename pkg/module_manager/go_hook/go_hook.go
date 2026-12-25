@@ -24,6 +24,7 @@ type HookConfigLoader interface {
 	GetAfterAll() *float64
 	GetBeforeDeleteHelm() *float64
 	GetAfterDeleteHelm() *float64
+	GetEnabledCondition() string
 }
 
 type HookMetadata struct {
@@ -75,8 +76,12 @@ type HookConfig struct {
 	OnAfterAll         *OrderedConfig
 	AllowFailure       bool
 	Queue              string
-	Settings           *HookConfigSettings
-	Logger             *log.Logger
+	// EnabledCondition is an optional jq boolean expression evaluated against values
+	// to dynamically enable or disable the hook. Empty means the hook is always enabled.
+	// Note: for modules and global hooks, this is only supported when Module v2 (package engine) is enabled.
+	EnabledCondition string
+	Settings         *HookConfigSettings
+	Logger           *log.Logger
 }
 
 type HookConfigSettings struct {

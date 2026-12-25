@@ -22,6 +22,7 @@ type ModuleHookConfig struct {
 	AfterHelm        *AfterHelmConfig
 	BeforeDeleteHelm *BeforeDeleteHelmConfig
 	AfterDeleteHelm  *AfterDeleteHelmConfig
+	EnabledCondition string
 }
 
 type BeforeHelmConfig struct {
@@ -145,6 +146,8 @@ func (c *ModuleHookConfig) LoadHookConfig(configLoader gohook.HookConfigLoader) 
 		c.AfterDeleteHelm.BindingName = string(AfterDeleteHelm)
 		c.AfterDeleteHelm.Order = *afterDelete
 	}
+
+	c.EnabledCondition = configLoader.GetEnabledCondition()
 
 	return nil
 }

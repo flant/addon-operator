@@ -263,6 +263,14 @@ func (h *GoHook) GetAfterDeleteHelm() *float64 {
 	return &h.config.OnAfterDeleteHelm.Order
 }
 
+func (h *GoHook) GetEnabledCondition() string {
+	if h.config == nil {
+		return ""
+	}
+
+	return h.config.EnabledCondition
+}
+
 func newHookConfigFromGoConfig(input *gohook.HookConfig) (config.HookConfig, error) {
 	c := config.HookConfig{
 		Version:            "v1",
