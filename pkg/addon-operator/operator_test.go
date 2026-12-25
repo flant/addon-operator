@@ -375,8 +375,9 @@ func Test_Operator_ConvergeModules_main_queue_only(t *testing.T) {
 func TestConvergeModulesResumeAfterFunctionalModuleRun(t *testing.T) {
 	g := NewWithT(t)
 	op, _ := assembleTestAddonOperator(t, "converge__main_queue_only")
+	t.Cleanup(op.cancel)
 	queues := op.engine.TaskQueues
-	op.createMainQueue(queues)
+	queues.NewNamedQueue(queue.MainQueueName, op.TaskService.Handle)
 	main := queues.GetMain()
 	parallelName := fmt.Sprintf(app.ParallelQueueNamePattern, 0)
 	queues.NewNamedQueue(parallelName, op.TaskService.ParallelHandle)
