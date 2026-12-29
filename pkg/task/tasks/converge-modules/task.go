@@ -191,25 +191,14 @@ func (s *Task) Handle(ctx context.Context) queue.TaskResult {
 	}
 
 	if s.convergeState.GetPhase() == converge.WaitDeleteAndRunModules {
-		// trigger functional converge
-		s.functionalScheduler.Done(functional.Root)
-
-		// wait until functional converge done
-		if !s.functionalScheduler.Finished() {
-			s.logger.Warn("ConvergeModules: functional scheduler not finished")
-
-			res.Status = queue.Keep
-			res.DelayBeforeNextTask = repeatInterval
-
-			if s.queueService.GetQueueLength(queue.MainQueueName) > 1 {
-				s.logger.Debug("ConvergeModules: main queue has pending tasks, pass them")
-
-				res.DelayBeforeNextTask = 0
-				res.AddTailTasks(s.shellTask.DeepCopyWithNewUUID())
-				res.Status = queue.Success
-
-				s.logTaskAdd("tail", s.shellTask)
+		if delay := s.functionalSchedulerDelay(); delay > 0 {
+			// Other ConvergeModules tasks would only yield to each other.
+			if !s.queueService.MainQueueHasNonConvergeModulesTask() {
+				return queue.TaskResult{Status: queue.Keep, DelayBeforeNextTask: delay}
 			}
+
+			res.Status = queue.Success
+			res.AddTailTasks(s.shellTask)
 
 			return res
 		}
@@ -261,6 +250,22 @@ func (s *Task) Handle(ctx context.Context) queue.TaskResult {
 	res.Status = queue.Success
 
 	return res
+}
+
+func (s *Task) functionalSchedulerDelay() time.Duration {
+	if delay := s.convergeState.ReserveSchedulerCheck(repeatInterval); delay > 0 {
+		return delay
+	}
+
+	s.functionalScheduler.Done(functional.Root)
+
+	if s.functionalScheduler.Finished() {
+		return 0
+	}
+
+	s.logger.Warn("ConvergeModules: functional scheduler not finished")
+
+	return repeatInterval
 }
 
 // CreateBeforeAllTasks returns tasks to run BeforeAll global hooks.
