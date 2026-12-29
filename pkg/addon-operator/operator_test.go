@@ -184,6 +184,18 @@ func assembleTestAddonOperator(t *testing.T, configPath string) (*AddonOperator,
 	return op, result
 }
 
+func TestHelmOptionsIncludeIgnoredRelease(t *testing.T) {
+	g := NewWithT(t)
+	previous := app.HelmIgnoreRelease
+	app.HelmIgnoreRelease = "release-to-ignore"
+	t.Cleanup(func() { app.HelmIgnoreRelease = previous })
+
+	op := &AddonOperator{Logger: log.NewNop()}
+	options := op.helmOptions()
+
+	g.Expect(options.HelmIgnoreRelease).To(Equal("release-to-ignore"))
+}
+
 func convergeDone(op *AddonOperator) func(g Gomega) bool {
 	return func(g Gomega) bool {
 		if op.IsStartupConvergeDone() {
