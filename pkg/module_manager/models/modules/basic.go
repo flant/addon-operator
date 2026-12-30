@@ -75,6 +75,7 @@ type BasicModule struct {
 
 	logger *log.Logger
 
+	moduleRun   chan struct{}
 	executionMu sync.RWMutex
 
 	l     sync.RWMutex
@@ -99,6 +100,7 @@ func NewBasicModule(name, path string, order uint32, staticValues utils.Values, 
 		crdFilesPaths:              crdsFromPath,
 		conversionWebhookTemplates: getConversionWebhookTemplates(path),
 		valuesStorage:              valuesStorage,
+		moduleRun:                  make(chan struct{}, 1),
 		state: &moduleState{
 			Phase:                Startup,
 			hookErrors:           make(map[string]error),
@@ -298,6 +300,25 @@ func (bm *BasicModule) SetHooksControllersReady() {
 	bm.hooks.setControllersReady()
 }
 
+// AcquireModuleRun serializes ModuleRun handlers across queues. Wait before
+// taking an execution permit so a queued run cannot delay hook shutdown.
+func (bm *BasicModule) AcquireModuleRun(ctx context.Context) bool {
+	if ctx.Err() != nil {
+		return false
+	}
+
+	select {
+	case bm.moduleRun <- struct{}{}:
+		return true
+	case <-ctx.Done():
+		return false
+	}
+}
+
+func (bm *BasicModule) ReleaseModuleRun() {
+	<-bm.moduleRun
+}
+
 // AcquireExecutionPermit admits a task while the module's hooks are available.
 // A successful call protects the task from hook shutdown until ReleaseExecutionPermit.
 func (bm *BasicModule) AcquireExecutionPermit() bool {
@@ -351,9 +372,8 @@ func (bm *BasicModule) ResetState() {
 
 // RegisterHooks searches and registers all module hooks from a filesystem or GoHook Registry
 func (bm *BasicModule) RegisterHooks(logger *log.Logger) ([]*hooks.ModuleHook, error) {
-	// Serialize whole-module registration: two concurrent ModuleRun tasks can
-	// both reach this point. The loser must wait and take the fast path below
-	// instead of re-publishing hooks with not-yet-set controllers.
+	// Serialize registration so concurrent callers cannot re-publish hooks
+	// with not-yet-set controllers.
 	bm.hooks.registrationMu.Lock()
 	defer bm.hooks.registrationMu.Unlock()
 

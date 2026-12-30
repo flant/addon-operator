@@ -104,17 +104,32 @@ func (s *Task) Handle(ctx context.Context) (res queue.TaskResult) { //nolint:non
 	ctx, span := otel.Tracer(taskName).Start(ctx, "handle")
 	defer span.End()
 
-	taskLogLabels := s.shellTask.GetLogLabels()
+	taskLogLabels := utils.MergeLabels(s.shellTask.GetLogLabels(), map[string]string{
+		pkg.LogKeyQueue: s.shellTask.GetQueueName(),
+	})
 	s.logger = utils.EnrichLoggerWithLabels(s.logger, taskLogLabels)
 
 	hm := task.HookMetadataAccessor(s.shellTask)
 	baseModule := s.moduleManager.GetModule(hm.ModuleName)
+
+	// A run from another queue may already have read the old values. Keep
+	// this task and recheck the phase and values once that run has finished.
+	if !baseModule.AcquireModuleRun(ctx) {
+		res.Status = queue.Repeat
+		return res
+	}
+	defer baseModule.ReleaseModuleRun()
 
 	if !baseModule.AcquireExecutionPermit() {
 		res.Status = queue.Success
 		return res
 	}
 	defer baseModule.ReleaseExecutionPermit()
+
+	if ctx.Err() != nil {
+		res.Status = queue.Repeat
+		return res
+	}
 
 	// Break error loop when module becomes disabled.
 	if !s.moduleManager.IsModuleEnabled(baseModule.GetName()) {
@@ -167,7 +182,7 @@ func (s *Task) Handle(ctx context.Context) (res queue.TaskResult) { //nolint:non
 			// One of afterHelm hooks changes values, run ModuleRun again: copy task, but disable startup hooks.
 			hm.DoModuleStartup = false
 			hm.EventDescription = "AfterHelm-Hooks-Change-Values"
-			newLabels := utils.MergeLabels(s.shellTask.GetLogLabels())
+			newLabels := utils.MergeLabels(taskLogLabels)
 
 			delete(newLabels, pkg.LogKeyTaskID)
 
@@ -204,7 +219,7 @@ func (s *Task) Handle(ctx context.Context) (res queue.TaskResult) { //nolint:non
 
 			// Run onStartup hooks. The Startup phase already means they have not run, so this
 			// must not depend on DoModuleStartup, which each ModuleRun producer computes itself.
-			moduleRunErr = s.moduleManager.RunModuleHooks(ctx, baseModule, htypes.OnStartup, s.shellTask.GetLogLabels())
+			moduleRunErr = s.moduleManager.RunModuleHooks(ctx, baseModule, htypes.OnStartup, taskLogLabels)
 			if moduleRunErr == nil {
 				s.moduleManager.SetModulePhaseAndNotify(baseModule, modules.OnStartupDone)
 			}
@@ -259,7 +274,7 @@ func (s *Task) Handle(ctx context.Context) (res queue.TaskResult) { //nolint:non
 				queueName = s.shellTask.GetQueueName()
 			}
 
-			taskLogLabels := utils.MergeLabels(s.shellTask.GetLogLabels(), map[string]string{
+			hookLogLabels := utils.MergeLabels(taskLogLabels, map[string]string{
 				pkg.LogKeyBinding:  string(htypes.OnKubernetesEvent) + "Synchronization",
 				pkg.LogKeyModule:   hm.ModuleName,
 				pkg.LogKeyHook:     hook.GetName(),
@@ -268,10 +283,10 @@ func (s *Task) Handle(ctx context.Context) (res queue.TaskResult) { //nolint:non
 			})
 
 			if len(info.BindingContext) > 0 {
-				taskLogLabels[pkg.LogKeyBindingName] = info.BindingContext[0].Binding
+				hookLogLabels[pkg.LogKeyBindingName] = info.BindingContext[0].Binding
 			}
 
-			delete(taskLogLabels, pkg.LogKeyTaskID)
+			delete(hookLogLabels, pkg.LogKeyTaskID)
 
 			kubernetesBindingID := uuid.Must(uuid.NewV4()).String()
 
@@ -295,7 +310,7 @@ func (s *Task) Handle(ctx context.Context) (res queue.TaskResult) { //nolint:non
 			}
 
 			newTask := sh_task.NewTask(task.ModuleHookRun).
-				WithLogLabels(taskLogLabels).
+				WithLogLabels(hookLogLabels).
 				WithQueueName(queueName).
 				WithMetadata(taskMeta).
 				WithCompactionID(taskMeta.HookName)
@@ -446,7 +461,7 @@ func (s *Task) Handle(ctx context.Context) (res queue.TaskResult) { //nolint:non
 
 		s.logger.Debug("ModuleRun phase", slog.String(pkg.LogKeyPhase, string(baseModule.GetPhase())))
 		// run beforeHelm, helm, afterHelm
-		valuesChanged, moduleRunErr = s.moduleManager.RunModule(ctx, baseModule.GetName(), s.shellTask.GetLogLabels())
+		valuesChanged, moduleRunErr = s.moduleManager.RunModule(ctx, baseModule.GetName(), taskLogLabels)
 	}
 
 	// this is task success, but not guarantee that module in Ready phase

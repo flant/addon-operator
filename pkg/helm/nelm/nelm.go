@@ -396,7 +396,7 @@ func (c *NelmClient) UpgradeRelease(releaseName, modulePath string, valuesPaths 
 		DropInvalidAnnotationsAndLabels: true,
 		Timeout:                         c.opts.Timeout,
 		InstallGraphPath:                installGraphPath,
-		// Releases are serialized by the module task queue, so the cluster-wide release lock is redundant.
+		// ModuleRun serializes upgrades of this module across queues.
 		LegacyNoReleaseLock: true,
 	})
 	if err != nil {
@@ -521,7 +521,7 @@ func (c *NelmClient) DeleteRelease(releaseName string) error {
 		ReleaseStorageDriver:     c.opts.HelmDriver,
 		Timeout:                  c.opts.Timeout,
 		UninstallGraphPath:       installGraphPath,
-		// Releases are serialized by the module task queue, so the cluster-wide release lock is redundant.
+		// ModuleDelete takes the module's exclusive execution lock.
 		LegacyNoReleaseLock: true,
 	}); err != nil {
 		return fmt.Errorf("nelm uninstall release %q: %w", releaseName, err)
