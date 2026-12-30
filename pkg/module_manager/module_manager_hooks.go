@@ -176,7 +176,6 @@ func (mm *ModuleManager) RegisterModuleHooks(ml *modules.BasicModule, logLabels 
 func (mm *ModuleManager) RunModuleHooks(ctx context.Context, m *modules.BasicModule, bt sh_op_types.BindingType, logLabels map[string]string) error {
 	logLabels = utils.MergeLabels(logLabels, map[string]string{
 		pkg.LogKeyModule: m.GetName(),
-		pkg.LogKeyQueue:  "main",
 	})
 
 	m.SetStateEnabled(true)

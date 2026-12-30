@@ -803,7 +803,8 @@ func (mm *ModuleManager) DeleteModule(ctx context.Context, moduleName string, lo
 	return ml.DisassembleEnvironmentForModule()
 }
 
-// RunModule runs beforeHelm hook, helm upgrade --install and afterHelm or afterDeleteHelm hook
+// RunModule runs beforeHelm hooks, Helm upgrade and afterHelm hooks.
+// The caller must hold the module's ModuleRun and execution permits.
 func (mm *ModuleManager) RunModule(ctx context.Context, moduleName string, logLabels map[string]string) ( /*valuesChanged*/ bool, error) {
 	ctx, span := otel.Tracer(moduleManagerServiceName).Start(ctx, "RunModule")
 	defer span.End()
@@ -815,7 +816,6 @@ func (mm *ModuleManager) RunModule(ctx context.Context, moduleName string, logLa
 
 	logLabels = utils.MergeLabels(logLabels, map[string]string{
 		pkg.LogKeyModule: bm.GetName(),
-		pkg.LogKeyQueue:  "main",
 	})
 
 	// Hooks can delete release resources, so pause resources monitor before run hooks.

@@ -11,13 +11,21 @@ import (
 
 	"github.com/flant/addon-operator/pkg/module_manager/models/modules"
 	"github.com/flant/addon-operator/pkg/module_manager/scheduler/extenders/static"
+	"github.com/flant/addon-operator/pkg/utils"
 )
 
-func NewModuleManagerForExecutionTest(t *testing.T, ctx context.Context, module *modules.BasicModule, deps ModuleManagerDependencies) *ModuleManager {
+func NewModuleManagerForExecutionTest(t *testing.T, ctx context.Context, module *modules.BasicModule, deps ModuleManagerDependencies, others ...*modules.BasicModule) *ModuleManager {
 	t.Helper()
 
 	dir := t.TempDir()
-	require.NoError(t, os.WriteFile(filepath.Join(dir, "values.yaml"), []byte("exampleEnabled: true\n"), 0o600))
+	mods := append([]*modules.BasicModule{module}, others...)
+	enabled := make(utils.Values, len(mods))
+	for _, mod := range mods {
+		enabled[utils.ModuleNameToValuesKey(mod.GetName())+utils.EnabledSuffix] = true
+	}
+	values, err := enabled.YamlBytes()
+	require.NoError(t, err)
+	require.NoError(t, os.WriteFile(filepath.Join(dir, "values.yaml"), values, 0o600))
 	extender, err := static.NewExtender(dir)
 	require.NoError(t, err)
 
@@ -25,13 +33,17 @@ func NewModuleManagerForExecutionTest(t *testing.T, ctx context.Context, module 
 		DirectoryConfig: DirectoryConfig{TempDir: dir},
 		Dependencies:    deps,
 	}, log.NewNop())
-	mm.modules.Add(module)
-	require.NoError(t, mm.moduleScheduler.AddModuleVertex(module))
+	mm.modules.Add(mods...)
+	for _, mod := range mods {
+		require.NoError(t, mm.moduleScheduler.AddModuleVertex(mod))
+	}
 	require.NoError(t, mm.moduleScheduler.AddExtender(extender))
 	require.NoError(t, mm.moduleScheduler.ApplyExtenders("Static"))
 	require.NoError(t, mm.moduleScheduler.Initialize())
 	mm.moduleScheduler.RecalculateGraph(nil)
-	require.True(t, mm.IsModuleEnabled(module.GetName()))
+	for _, mod := range mods {
+		require.True(t, mm.IsModuleEnabled(mod.GetName()))
+	}
 	t.Cleanup(mm.Stop)
 	return mm
 }
